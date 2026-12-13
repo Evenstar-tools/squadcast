@@ -12,6 +12,7 @@
 <body>
   <header>
     <div class="logo"><img src="mark.svg" alt="" width="36" height="36">同频 <span>SquadCast</span></div>
+    <strong id="roomTitle" hidden></strong>
     <button class="quiet" id="how"><i data-icon="help"></i>使用帮助</button>
     <div id="roomActions" hidden>
       <span id="status" role="status"></span>
@@ -23,14 +24,20 @@
     <form id="entry">
       <h1 id="title">开个房间</h1>
       <p id="subtitle">共享游戏画面，和队友实时语音。</p>
+      <div id="roomField">
+        <label for="roomName">房间名</label>
+        <input id="roomName" maxlength="24" placeholder="游戏小队" autocomplete="off">
+      </div>
       <label for="nickname">你的昵称</label>
       <div class="field">
         <i data-icon="user"></i>
         <input id="nickname" required maxlength="16" placeholder="输入昵称" autocomplete="nickname" spellcheck="false">
         <button type="button" id="shuffle" title="换个昵称" class="square"><i data-icon="shuffle"></i></button>
       </div>
+      <label class="check" id="rememberField" hidden><input type="checkbox" id="rememberInvite">在此浏览器保存邀请 24 小时</label>
       <button type="submit" id="enter" class="primary"><span>创建房间</span><i data-icon="arrow"></i></button>
-      <p id="privacy"><i data-icon="mic"></i>进房默认开麦，按 M 或点麦克风按钮关麦</p>
+      <p id="privacy"><i data-icon="mic"></i><span id="micHint">进房默认开麦，按 M 或点麦克风按钮关麦</span></p>
+      <button type="button" id="recent" class="quiet" hidden><i data-icon="people"></i>最近的房间</button>
       <p id="error" role="alert" hidden></p>
       <a id="home" href="/" hidden>返回创建房间</a>
     </form>
@@ -104,9 +111,62 @@
     <div id="networkStats"></div>
     <p class="fine">往返时间仅反映网络延迟。码率为实测视频流量，编解码耗时为每帧均值。缺少数据时显示「—」。</p>
   </dialog>
-  <dialog id="settingsBox">
+  <dialog id="recentBox" aria-label="最近的房间">
     <button class="square close" aria-label="关闭"><i data-icon="close"></i></button>
-    <h2>音视频设置</h2>
+    <h2>最近的房间</h2>
+    <p class="fine">重新开房会生成新邀请。加入已有房间需要原邀请仍然有效，进房默认开麦。</p>
+    <div id="roomList"></div>
+    <button id="clearRooms" class="quiet">清空本机房间记录</button>
+  </dialog>
+  <dialog id="settingsBox" aria-labelledby="settingsTitle">
+    <button class="square close" aria-label="关闭"><i data-icon="close"></i></button>
+    <h2 id="settingsTitle">房间设置</h2>
+    <nav id="tabs" aria-label="设置分类">
+      <button data-tab="voicePage" aria-pressed="true">语音</button>
+      <button data-tab="keyPage">按键</button>
+      <button data-tab="overlayPage">悬浮窗</button>
+      <button data-tab="videoPage">共享</button>
+    </nav>
+    <section id="voicePage">
+      <label for="device">麦克风</label>
+      <select id="device"><option value="">系统默认麦克风</option></select>
+      <label for="output">扬声器或耳机</label>
+      <select id="output"><option value="">系统默认输出</option></select>
+      <div class="testLine"><meter id="level" min="0" max="1" value="0" aria-label="输入音量"></meter><button id="monitor" class="quiet" aria-pressed="false">试听麦克风</button></div>
+      <p id="audioHint" class="fine" role="status"></p>
+      <label for="gain" class="pair">麦克风增益<output id="gainLabel"></output></label>
+      <input id="gain" type="range" min="0" max="200" value="100" step="5">
+      <label for="threshold" class="pair">开麦噪声门限<output id="thresholdLabel"></output></label>
+      <input id="threshold" type="range" min="0" max="100" value="0">
+      <p class="fine">调高门限可过滤轻微键盘声。说话断续时调低。</p>
+      <div class="audioChecks">
+        <label class="check"><input type="checkbox" id="noise" checked>降噪</label>
+        <label class="check"><input type="checkbox" id="echo" checked>回声消除</label>
+        <label class="check"><input type="checkbox" id="autoGain" checked>自动增益</label>
+        <label class="check"><input type="checkbox" id="chime" checked>进房提示音</label>
+      </div>
+    </section>
+    <section id="keyPage" hidden>
+      <div id="globalLine" class="pair">游戏内开关麦<button id="bindGlobal" data-bind="global">默认</button></div>
+      <p class="fine" id="hotkeyHelp" hidden></p>
+      <div class="pair">页面开关麦<button data-bind="mic">M</button></div>
+      <div class="pair">静音收听<button data-bind="deafen">D</button></div>
+      <div class="pair">全屏观看<button data-bind="full">F</button></div>
+      <div class="pair"><label class="check"><input type="checkbox" id="ptt"><span id="pttLabel">按住说话</span></label><button id="bindTalk">V</button></div>
+      <p class="fine" id="pttHelp"></p>
+      <p class="fine" id="bindHint" role="status">点右侧按键后按下新键，Esc 取消。</p>
+      <button class="quiet" id="resetKeys">恢复默认按键</button>
+    </section>
+    <section id="overlayPage" hidden>
+      <label class="check"><input id="overlay" type="checkbox">显示游戏悬浮窗</label>
+      <p class="fine" id="overlayState" role="status"></p>
+      <label for="corner">屏幕位置</label>
+      <select id="corner"><option value="tl">左上角</option><option value="tr" selected>右上角</option><option value="bl">左下角</option><option value="br">右下角</option></select>
+      <label class="pair" for="opacity">不透明度<output id="opacityLabel"></output></label>
+      <input id="opacity" type="range" min="50" max="100" value="85" step="5">
+      <p class="fine">悬浮窗显示说话成员、开关麦和共享状态，鼠标可直接穿透。建议使用无边框窗口模式。共享整个屏幕时队友可能看见悬浮窗。</p>
+    </section>
+    <section id="videoPage" hidden>
     <label for="quality">共享画质</label>
     <select id="quality">
       <option value="smooth">流畅 · 720p / 30 帧</option>
@@ -122,21 +182,14 @@
       <option value="40">40 Mbps</option>
     </select>
     <p id="bandwidth" class="fine"></p>
-    <label for="device">输入设备</label>
-    <select id="device"><option value="">系统默认麦克风</option></select>
-    <label class="check"><input type="checkbox" id="chime" checked>进房提示音</label>
-    <label class="check"><input type="checkbox" id="ptt"><span id="pttLabel">按住 V 说话</span></label>
-    <p class="fine" id="pttHelp">需要开启麦克风，且此页面在前台。</p>
-    <hr>
-    <p class="fine" id="hotkeyHelp" hidden></p>
-    <p class="fine">本页按 M 开关麦，D 静音收听，F 全屏</p>
+    </section>
   </dialog>
   <dialog id="help">
     <button class="square close" aria-label="关闭"><i data-icon="close"></i></button>
     <h2>和队友一起玩</h2>
     <h3>1　邀请队友</h3><p>创建房间后点「邀请队友」，生成异地链接发给好友。对方打开链接就能加入。人齐后可锁房。</p>
     <h3>2　选游戏画面</h3><p>用桌面版 Chrome 或 Edge 选择游戏窗口。想分享游戏声，在浏览器选框勾选共享音频（如有）。共享整个系统声音可能让队友听到回声。</p>
-    <h3>3　语音与观战</h3><p>进房默认开麦，按 M 关麦。选择「仅语音」可停收画面和游戏声，随时切回。点成员列表旁的信号图标查看网络诊断。</p>
+    <h3>3　语音与观战</h3><p>进房默认开麦。设置里可以试听、换设备、改按键。Windows 便携版房主还可以开启游戏悬浮窗。选择「仅语音」可停收画面和游戏声。</p>
     <p class="fine">仅向信任的人发送链接。直连会向队友暴露网络地址。开房期间请保持启动窗口和房主页面运行。</p>
   </dialog>
   <div id="toast" role="status" hidden></div>

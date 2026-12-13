@@ -82,13 +82,14 @@ function installDisplay() {
   }
 }
 
-async function enter(name, url) {
+async function enter(name, url, roomName) {
   const page = await browser.newPage()
   page.setDefaultTimeout(20_000)
   page.on('pageerror', error => errors.push(name + ' ' + error.message))
   await page.addInitScript(installDisplay)
   await page.goto(url)
   await page.locator('#nickname').fill(name)
+  if (roomName) await page.locator('#roomName').fill(roomName)
   await page.locator('#enter').click()
   await page.locator('#leave').waitFor()
   return page
@@ -163,7 +164,7 @@ async function voice(page, audible) {
 }
 
 try {
-  const host = await enter('房主', base)
+  const host = await enter('房主', base, '一起开黑')
   const invite = host.url()
   assert.notEqual(invite, new URL(base).href, '开房后未生成邀请地址')
   const guest = await enter('队友甲', invite)
@@ -259,6 +260,68 @@ try {
   }
   await host.locator('#leave').click()
   await host.locator('#leave').waitFor({ state: 'hidden' })
+  assert.equal(await guest.locator('#recent').isVisible(), false, '未选择保存的邀请不可记住')
+  const history = await host.evaluate(() => JSON.parse(localStorage.getItem('squadcast.rooms.v1')))
+  assert.equal(history[0].name, '一起开黑')
+  assert.ok(!history[0].key && !history[0].owner && !history[0].resume)
+  await host.locator('#recent').click()
+  await host.getByRole('button', { name: '重新开房' }).click()
+  await host.locator('#mic.active').waitFor()
+  assert.notEqual(host.url(), invite)
+  await guest.goto(host.url())
+  await guest.locator('#rememberInvite').check()
+  await guest.locator('#enter').click()
+  await guest.locator('#mic.active').waitFor()
+  await guest.locator('#watchMode').selectOption('voice')
+  await guest.locator('#settings').click()
+  await guest.waitForFunction(() => document.querySelector('#device').options.length > 1)
+  const [device] = await guest.locator('#device').selectOption({ index: 1 })
+  await guest.waitForFunction(id => localStorage.getItem('inputDevice') === id, device)
+  const deviceName = await guest.locator('#device option:checked').innerText()
+  const [output] = await guest.locator('#output').selectOption({ index: 1 })
+  await guest.waitForFunction(id => localStorage.getItem('outputDevice') === id, output)
+  const outputName = await guest.locator('#output option:checked').innerText()
+  await guest.locator('#gain').fill('125')
+  await guest.locator('#threshold').fill('20')
+  await guest.locator('#monitor').click()
+  assert.equal(await guest.locator('#monitor').getAttribute('aria-pressed'), 'true')
+  await guest.locator('[data-tab="keyPage"]').click()
+  assert.equal(await guest.locator('#monitor').getAttribute('aria-pressed'), 'false')
+  await guest.locator('[data-bind="mic"]').click()
+  await guest.keyboard.press('d')
+  assert.match(await guest.locator('#bindHint').textContent(), /其他操作/)
+  await guest.locator('[data-bind="mic"]').click()
+  await guest.keyboard.press('j')
+  await guest.keyboard.press('Escape')
+  await guest.keyboard.press('j')
+  await guest.locator('#mic.active').waitFor({ state: 'hidden' })
+  await voice(host, false)
+  await guest.locator('#leave').click()
+  await members(1, host)
+  await guest.reload()
+  await guest.locator('#recent').click()
+  await guest.locator('#roomList button').first().click()
+  await guest.locator('#mic.active').waitFor()
+  await voice(host, true)
+  assert.equal(await guest.locator('#watchMode').inputValue(), 'voice')
+  await guest.locator('#settings').click()
+  await guest.waitForFunction(([input, output]) => {
+    const selected = id => document.querySelector(id).selectedOptions[0]?.textContent
+    const players = [...document.querySelectorAll('audio')]
+    return selected('#device') === input && selected('#output') === output && players.length &&
+      players.every(el => el.sinkId === document.querySelector('#output').value)
+  }, [deviceName, outputName])
+  assert.equal(await guest.locator('#gain').inputValue(), '125')
+  assert.equal(await guest.locator('#threshold').inputValue(), '20')
+  await guest.keyboard.press('Escape')
+  await guest.keyboard.press('m')
+  assert.equal(await guest.locator('#mic.active').count(), 1, '旧按键应失效')
+  await guest.keyboard.press('j')
+  await guest.locator('#mic.active').waitFor({ state: 'hidden' })
+  await host.locator('#leave').click()
+  await guest.locator('#error').waitFor()
+  assert.equal(await guest.locator('#recent').isVisible(), false, '失效邀请须清除')
+  console.log('房间记忆、邀请过期、设备与增益恢复、试听和自定义按键通过')
   assert.deepEqual(errors, [])
   console.log('停止、重新共享和逐人退房通过')
 } finally {

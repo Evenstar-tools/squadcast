@@ -177,7 +177,9 @@ export class Link {
   speaking() {
     // 直接读接收端的 RTP 音量，避免 Web Audio 长期保留已离房的远端音轨。
     const source = this.voiceReceiver?.getSynchronizationSources?.()[0]
-    return !!source && performance.now() - source.timestamp < 350 && source.audioLevel > 0.012
+    if (!source || !(source.audioLevel > 0.012)) return false
+    const now = source.timestamp > 1e12 ? Date.now() : performance.now()
+    return now - source.timestamp < 350
   }
   stats() {
     if (this.closed) return Promise.resolve({})

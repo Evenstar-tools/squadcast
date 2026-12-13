@@ -191,3 +191,47 @@ hr { margin:20px 0 16px; border:0; border-top:1px solid #354152 }
   #controls button { min-height:40px }
   #emptyIcon { display:none }
 }
+#roomField { margin-bottom:16px }
+#roomName { width:100%; padding:0 14px; height:50px; border:1px solid #425168; background:#121e30ed; color:var(--ink); border-radius:12px; font-size:16px }
+#rememberField { margin:16px 0 0; color:#cad7e7 }
+#recent { color:var(--lime); margin:6px auto 0 }
+#roomTitle { color:#d7e1ed; margin:0 auto 0 22px; border-left:1px solid #415065; padding-left:20px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis }
+#roomList article { display:flex; align-items:center; gap:8px; border-bottom:1px solid var(--line); padding:12px 0 }
+#roomList strong { flex:1; overflow-wrap:anywhere }
+#roomList button { padding:0 9px; min-height:38px; font-size:14px }
+#roomList .square { width:32px }
+#settingsBox { width:min(490px,94vw); max-height:92dvh; padding:24px 28px }
+#settingsBox h2 { margin-bottom:16px }
+#tabs { display:flex; border-bottom:1px solid #354152; gap:6px; margin-bottom:18px }
+#tabs button { flex:1; border-radius:0; background:none; color:var(--dim); border-bottom:2px solid transparent; padding:0 5px; min-height:40px }
+#tabs button[aria-pressed=true] { border-color:var(--lime); color:var(--lime) }
+#tabs button:hover { background:#ffffff09; color:var(--ink) }
+#settingsBox select { min-height:42px; padding:0 10px }
+#settingsBox label { margin:13px 0 6px }
+#settingsBox .pair,.testLine { display:flex; justify-content:space-between; align-items:center; gap:12px }
+#settingsBox input[type=range] { width:100%; margin:0; display:block; height:22px }
+#settingsBox output { color:var(--lime); font-variant-numeric:tabular-nums }
+#settingsBox .fine { margin-top:6px; line-height:1.55 }
+#settingsBox .audioChecks { display:grid; grid-template-columns:1fr 1fr; margin-top:6px }
+#settingsBox #keyPage .pair { min-height:56px; border-bottom:1px solid var(--line) }
+#settingsBox #keyPage .check { margin:0 }
+#keyPage [data-bind] { min-width:86px; min-height:36px; font:600 14px "Segoe UI",sans-serif; padding:0 12px; border:1px solid #415065; background:#111b29; border-radius:8px }
+#keyPage [data-bind]:focus-visible,#keyPage .recording { color:var(--lime); border-color:var(--lime) }
+#keyPage #bindHint { color:var(--lime); margin-top:14px }
+.testLine { margin-top:8px }
+#level { width:100%; height:16px }
+#monitor { min-height:34px; margin:0; padding:0 8px; color:var(--lime) }
+#monitor[aria-pressed=true] { background:#244035 }
+#audioHint:empty { display:none }
+@media (max-height:820px) and (min-width:761px) {
+  #entry { margin:12px 0 }
+  #lobby { grid-template-rows:1fr 60px }
+  #subtitle { margin-bottom:20px }
+}
+@media (max-width:760px) {
+  #roomTitle { display:none }
+  #settingsBox { padding:20px 18px }
+  #tabs { gap:0 }
+  #keyPage [data-bind] { padding:0 7px }
+  #entry { margin:clamp(24px,calc(42dvh - 250px),180px) 0 14px }
+}

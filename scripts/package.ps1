@@ -56,11 +56,11 @@ try {
     Invoke-WebRequest "https://raw.githubusercontent.com/cloudflare/cloudflared/$tunnelVersion/LICENSE" -OutFile "$bin/cloudflared-LICENSE.txt"
 
     $helper = Join-Path $bin 'TalkKey.exe'
-    & $csc /nologo /target:exe /optimize+ "/out:$helper" (Join-Path $root 'TalkKey.cs')
+    & $csc /nologo /target:exe /optimize+ /codepage:65001 /r:System.Windows.Forms.dll /r:System.Drawing.dll /r:System.Web.Extensions.dll "/out:$helper" (Join-Path $root 'TalkKey.cs')
     if ($LASTEXITCODE -ne 0) { throw 'TalkKey 编译失败。' }
     Copy-Item -LiteralPath "$root/server.mjs", "$root/tunnel.mjs", "$root/TalkKey.cs" -Destination $package
     $null = New-Item -ItemType Directory -Path "$package/public", "$package/node_modules"
-    foreach ($file in 'index.html', 'camp.svg', 'mark.svg', 'style.css', 'client.js', 'icons.js', 'rtc.js', 'quality.js') {
+    foreach ($file in 'index.html', 'camp.svg', 'mark.svg', 'style.css', 'client.js', 'icons.js', 'rtc.js', 'quality.js', 'voice.js', 'shortcuts.js', 'preferences.js') {
         Copy-Item -LiteralPath "$root/public/$file" -Destination "$package/public"
     }
     Copy-Item -LiteralPath $ws -Destination "$package/node_modules/ws" -Recurse
