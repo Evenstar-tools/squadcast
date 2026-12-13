@@ -81,6 +81,8 @@ try {
             $hud.StandardInput.WriteLine($frame)
             Start-Sleep -Milliseconds 180
             if ([SquadWindowTest]::IsWindowVisible($window) -ne ($state -eq 'visible')) { throw '显示状态错误' }
+            if ($state -eq 'visible' -and (([SquadWindowTest]::GetWindowLong($window, -20) -band 0x080800a8) -ne 0x080800a8 -or
+                [SquadWindowTest]::GetForegroundWindow() -eq $window)) { throw '恢复显示后悬浮窗未保持置顶、穿透或焦点' }
         }
     }
     $hud.StandardInput.Close()

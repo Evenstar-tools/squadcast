@@ -5,7 +5,7 @@ body:not(.inRoom) { background:#060e1b url(camp.svg) 60% 50%/cover no-repeat }
 [hidden] { display:none!important }
 button,input,select { color:inherit; font:inherit; outline-offset:4px }
 button,select,input[type=range],input[type=checkbox] { cursor:pointer }
-button,header,.logo,#roomActions,footer,footer span,.field,#privacy,#liveBar,#watch,#watch label,#controls,.member,.asideTitle,.check { display:flex; align-items:center; gap:10px }
+button,header,.logo,#roomActions,#lobbyTools,.field,#privacy,#liveBar,#watch,#watch label,#controls,.member,.asideTitle,.check { display:flex; align-items:center; gap:10px }
 button { border:0; background:#202b39; border-radius:12px; font-weight:600; justify-content:center; min-height:44px; padding:0 18px; white-space:nowrap }
 button:hover { background:#303e50 }
 button:active { filter:brightness(.85) }
@@ -23,11 +23,15 @@ a { color:var(--lime) }
 header { position:relative; z-index:1; justify-content:space-between; padding:0 4.2vw; height:96px }
 .logo { font-size:22px; font-weight:700; white-space:nowrap }
 .logo span { font-size:18px; font-weight:600; letter-spacing:-.6px; color:#cbd6e4 }
-#how { background:#0811219c; border:1px solid #ffffff26; border-radius:99px; gap:8px; min-height:40px }
-#how:hover { background:#202d41 }
-#how svg,#privacy svg { width:17px; height:17px }
-#lobby { min-height:calc(100dvh - 96px); display:grid; grid-template-rows:1fr 88px; padding-left:clamp(64px,10vw,240px) }
-#entry { align-self:center; width:clamp(345px,29vw,420px); margin:40px 0 60px }
+#profileButton { background:#081121b3; border:1px solid #ffffff26; border-radius:99px; gap:9px; min-height:40px; padding:0 14px; color:#e1ebfa }
+#profileButton span { max-width:min(23vw,200px); white-space:nowrap; text-overflow:ellipsis; overflow:hidden }
+#profileButton:hover { background:#202d41 }
+#profileButton svg,#privacy svg { width:17px; height:17px }
+#profileButton i:last-child svg { width:14px; height:14px }
+#lobbyTools { gap:6px }
+#lobbyTools .square { color:#d4e0ef }
+#lobby { min-height:calc(100dvh - 96px); display:grid; padding-bottom:80px; padding-left:clamp(64px,10vw,240px) }
+#entry { align-self:center; width:clamp(345px,29vw,420px); margin:20px 0 40px }
 h1 { margin:0; font-size:clamp(44px,4.3vw,68px); line-height:1.25; letter-spacing:.02em }
 p { color:#bac6d8; margin:0; line-height:1.75; overflow-wrap:anywhere }
 #subtitle { font-size:clamp(17px,1.25vw,20px); margin:12px 0 36px }
@@ -37,13 +41,15 @@ label { display:block; font-size:14px; font-weight:600; margin-bottom:9px }
 .field:focus-within { border-color:var(--lime) }
 #nickname { min-width:0; flex:1; background:none; border:0; outline:0; color:white; font-size:17px }
 #shuffle:hover { color:var(--lime) }
-#enter { width:100%; margin:16px 0; min-height:56px; font-size:17px }
+#enter,#join { width:100%; margin:12px 0; min-height:56px; font-size:17px }
+#join { border:1px solid #43536d; background:#19273ce8 }
+#join:hover { background:#243653 }
+#privacy { margin-top:20px }
+#home { margin:8px auto 0 }
+#linkField input { width:100%; background:#101d30; border:1px solid #526680; border-radius:12px; padding:14px 16px; font-size:16px }
+#entry.joining #enter { margin-top:20px }
 #privacy { color:var(--dim); justify-content:center; font-size:14px; gap:6px }
 #error,#tunnelError { color:var(--red); margin-top:14px }
-#home { display:inline-block; margin-top:10px }
-footer { gap:28px; color:#bbc9d9; font-size:14px }
-footer span { gap:8px }
-footer i { color:var(--lime) }
 .inRoom header { padding:0 26px; height:76px }
 #status { color:#b9c6d6; font-size:14px; margin-right:8px }
 #status::before { content:""; display:inline-block; width:7px; height:7px; background:var(--lime); margin:0 9px 2px 0; border-radius:100% }
@@ -76,9 +82,14 @@ aside { background:var(--panel); border:1px solid #202b39; overflow:auto; displa
 .asideTitle { font-size:16px; font-weight:600; padding:10px 10px 10px 18px; border-bottom:1px solid var(--line) }
 #network { color:var(--lime) }
 #network.warn { color:#ffce96 }
-#watchChoice,#viewers { display:flex; align-items:center; justify-content:space-between; gap:6px; padding:12px 16px; border-bottom:1px solid var(--line); color:var(--dim); font-size:14px }
-#watchChoice label { margin:0; font-size:14px; white-space:nowrap }
-#watchMode { width:auto; min-width:0; min-height:36px; padding:0 6px; font-size:14px; color:var(--ink); border-radius:9px }
+#viewers { display:flex; align-items:center; justify-content:space-between; gap:6px; padding:12px 16px; border-bottom:1px solid var(--line); color:var(--dim); font-size:14px }
+#settingsBox #watchChoice label { margin-top:0 }
+#deafen,#lock { width:100%; min-height:40px; font-size:14px; border:1px solid #3c485b }
+#deafen.danger { color:var(--red) }
+#localCopy { margin:18px 0 0; padding:0; color:var(--lime) }
+#roomPage { padding-bottom:4px }
+#settings:hover { color:var(--lime) }
+#watchMode { width:100%; min-width:0; min-height:36px; padding:0 6px; font-size:14px; color:var(--ink); border-radius:9px }
 #viewers { color:var(--lime); line-height:1.55 }
 #networkBox { width:min(520px,94vw) }
 #networkStats { font-variant-numeric:tabular-nums }
@@ -87,7 +98,7 @@ aside { background:var(--panel); border:1px solid #202b39; overflow:auto; displa
 #networkStats small { white-space:nowrap; font-size:14px; font-weight:500; color:var(--lime) }
 #networkStats p { font-size:14px; color:#c4cfdf; line-height:1.8 }
 #networkStats .warn { color:#ffce96 }
-@media (min-width:761px) and (max-height:840px) {
+@media (min-width:701px) and (max-height:840px) {
   #members:has(.member:nth-child(6)) .member { padding-block:clamp(2px, calc(8vh - 56px), 10px) }
   #networkStats section { padding:8px 0 }
   #networkStats h3 { margin-bottom:4px }
@@ -109,9 +120,6 @@ aside { background:var(--panel); border:1px solid #202b39; overflow:auto; displa
 .micIcon svg { width:17px; height:17px }
 .member input { width:100%; margin:6px 0 0; height:12px }
 input { accent-color:var(--lime) }
-#solo { padding:22px 6px; display:grid; justify-items:center; border-top:1px solid var(--line); margin:auto 16px 0 }
-#solo p { font-size:14px }
-#solo button { color:var(--lime) }
 #networkHint { padding:12px; font-size:14px; color:#ffce96 }
 #controls { justify-content:center; grid-column:1/-1; gap:12px; padding-top:2px }
 #controls button { min-height:52px; padding:0 20px }
@@ -135,44 +143,42 @@ hr { margin:20px 0 16px; border:0; border-top:1px solid #354152 }
 .check input { width:18px; height:18px; margin:0 }
 #toast { position:fixed; bottom:104px; left:50%; transform:translateX(-50%); z-index:4; width:max-content; max-width:90vw; padding:12px 22px; border:1px solid #647085; border-radius:14px; background:#1b2a40; box-shadow:0 6px 26px #0005 }
 @media (max-width:1000px) {
-  #room { padding:0 14px 14px; gap:12px; grid-template-columns:minmax(0,1fr) 235px }
+  #room { padding:0 14px 14px; gap:12px; grid-template-columns:minmax(0,1fr) 240px }
   #empty { background-image:linear-gradient(#060d1899,#060d18c7),url(camp.svg); align-items:center; padding:14px; text-align:center }
   #lobby { padding-left:7vw }
   body:not(.inRoom) { background-image:linear-gradient(90deg,#060e1bce,transparent 90%),url(camp.svg) }
   #controls button { padding:0 14px }
   #members { padding:6px 10px }
 }
-@media (max-width:760px) {
+@media (max-width:700px) {
   header,.inRoom header { height:70px; padding:0 16px }
   .logo { font-size:19px; gap:8px }
-  .logo span { font-size:16px }
+  .logo span { display:none }
+  #lobbyTools { gap:1px }
+  #profileButton { padding:0 10px; gap:6px }
+  #profileButton i:first-child { display:none }
+  #enter,#join { min-height:50px }
   .logo img { width:31px; height:31px }
-  #how { font-size:13px; padding:0 12px; min-height:36px; gap:5px }
   body:not(.inRoom) { background-position:0 0,72% top; background-size:100% 100%,auto 48%; background-image:linear-gradient(transparent 21%,#060e1b 48%),url(camp.svg) }
-  #lobby { padding:0 22px; min-height:calc(100dvh - 70px); grid-template-rows:1fr auto }
-  #entry { width:min(100%,400px); justify-self:center; margin:clamp(94px,18dvh,220px) 0 24px }
+  #lobby { padding:0 22px; min-height:calc(100dvh - 70px); padding-bottom:20px }
+  #entry { width:min(100%,400px); justify-self:center; margin:clamp(24px,calc(42dvh - 184px),180px) 0 14px }
   h1 { font-size:38px; text-shadow:0 3px 18px #050c19 }
   #subtitle { margin:6px 0 24px; font-size:16px; color:#cdd8e7 }
   #privacy { font-size:13px }
-  footer { padding:10px 0 24px; justify-content:center; gap:16px; font-size:13px; white-space:nowrap }
-  footer span:last-child { display:none }
   #room { grid-template-columns:100%; grid-template-rows:minmax(180px, min(52dvh,60vw)) minmax(128px,1fr) auto; height:calc(100dvh - 70px); padding:0 10px max(12px,env(safe-area-inset-bottom)); gap:10px }
   #roomActions { gap:4px }
   #status { font-size:12px; margin-right:4px }
   .inRoom .logo span { display:none }
-  #invite { padding:0 10px; font-size:13px; min-height:36px; gap:6px }
   #controls { gap:6px; justify-content:space-evenly }
   #controls button { min-height:48px; width:48px; padding:0 }
-  #controls button:not(#share) span { display:none }
   #controls #share { min-width:108px; font-size:14px; gap:6px }
   #stage,aside { border-radius:14px }
   #emptyIcon { padding:9px; margin-bottom:10px }
   #emptyIcon svg { width:23px; height:23px }
   #empty p { font-size:14px; margin-top:5px }
   .asideTitle { padding:4px 10px 4px 16px; font-size:15px }
-  #watchChoice,#viewers { padding:7px 16px }
+  #viewers { padding:7px 16px }
   #networkBox { padding:22px 18px }
-  #solo { padding:10px; margin:0 auto; display:flex; gap:2px; align-items:center }
   .member { padding:9px 6px }
   .member input { width:70% }
   #liveBar,#watch { padding:8px 12px; font-size:12px; gap:5px }
@@ -181,8 +187,7 @@ hr { margin:20px 0 16px; border:0; border-top:1px solid #354152 }
   #stage.playing:not(:hover):not(:focus-within) :is(#watch,#liveBar) { opacity:1 }
 }
 @media (max-width:380px) {
-  .logo span,#invite i { display:none }
-  #controls button:not(#share) { width:42px }
+  .logo span { display:none }
   #room { padding-inline:6px }
 }
 @media (max-height:530px) and (orientation:landscape) {
@@ -194,7 +199,6 @@ hr { margin:20px 0 16px; border:0; border-top:1px solid #354152 }
 #roomField { margin-bottom:16px }
 #roomName { width:100%; padding:0 14px; height:50px; border:1px solid #425168; background:#121e30ed; color:var(--ink); border-radius:12px; font-size:16px }
 #rememberField { margin:16px 0 0; color:#cad7e7 }
-#recent { color:var(--lime); margin:6px auto 0 }
 #roomTitle { color:#d7e1ed; margin:0 auto 0 22px; border-left:1px solid #415065; padding-left:20px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis }
 #roomList article { display:flex; align-items:center; gap:8px; border-bottom:1px solid var(--line); padding:12px 0 }
 #roomList strong { flex:1; overflow-wrap:anywhere }
@@ -223,15 +227,28 @@ hr { margin:20px 0 16px; border:0; border-top:1px solid #354152 }
 #monitor { min-height:34px; margin:0; padding:0 8px; color:var(--lime) }
 #monitor[aria-pressed=true] { background:#244035 }
 #audioHint:empty { display:none }
-@media (max-height:820px) and (min-width:761px) {
+@media (max-height:820px) and (min-width:701px) {
   #entry { margin:12px 0 }
-  #lobby { grid-template-rows:1fr 60px }
+  header { height:76px }
+  #lobby { min-height:calc(100dvh - 76px) }
+  #lobby { padding-bottom:52px }
   #subtitle { margin-bottom:20px }
 }
-@media (max-width:760px) {
+@media (max-width:700px) {
   #roomTitle { display:none }
   #settingsBox { padding:20px 18px }
   #tabs { gap:0 }
   #keyPage [data-bind] { padding:0 7px }
-  #entry { margin:clamp(24px,calc(42dvh - 250px),180px) 0 14px }
+  #controls button:not(#share) { flex:1; min-width:0; display:flex; flex-direction:column; gap:2px; padding:4px 0; height:58px }
+  #controls button:not(#share) span { display:block; font-size:12px; width:100%; overflow:hidden; text-overflow:ellipsis }
+  #controls #share { height:58px }
+  #profileButton span { max-width:25vw }
+  #status { white-space:nowrap }
+}
+@media (max-height:580px) and (min-width:701px) {
+  #lobby { padding-bottom:12px }
+  #entry { margin:6px 0 }
+  #entry h1 { font-size:36px }
+  #entry #subtitle { margin:6px 0 16px }
+  #entry #privacy { margin-top:12px }
 }

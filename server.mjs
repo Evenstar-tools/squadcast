@@ -6,8 +6,10 @@ import { randomBytes } from 'node:crypto'
 import { createInterface } from 'node:readline'
 import { WebSocket, WebSocketServer } from 'ws'
 import { openTunnel } from './tunnel.mjs'
+import { bridgeGuest } from './guest.mjs'
 
 const port = Number(process.env.PORT || 4173)
+const desktop = process.argv.includes('--desktop')
 let origin
 const publicUrl = process.env.PUBLIC_URL ? new URL(process.env.PUBLIC_URL) : null
 if (publicUrl && publicUrl.protocol !== 'https:') throw new Error('PUBLIC_URL 需要 https://')
@@ -25,6 +27,7 @@ const assets = new Map(Object.entries({
   '/': 'text/html', '/style.css': 'text/css', '/client.js': 'text/javascript',
   '/rtc.js': 'text/javascript', '/quality.js': 'text/javascript', '/icons.js': 'text/javascript',
   '/voice.js': 'text/javascript', '/preferences.js': 'text/javascript', '/shortcuts.js': 'text/javascript',
+  '/invitation.js': 'text/javascript',
   '/camp.svg': 'image/svg+xml', '/mark.svg': 'image/svg+xml',
 }).map(([path, type]) => [path, {
   type, data: readFileSync(new URL('public' + (path === '/' ? '/index.html' : path), import.meta.url))
@@ -47,24 +50,35 @@ function endpoint(local) {
   })
   server.on('upgrade', (req, socket, head) => {
     const allowed = local ? origin : guestOrigin
-    if (!allowed || req.url !== '/room' || req.headers.origin !== allowed ||
+    const outbound = local && req.url === '/guest'
+    if (!allowed || (!outbound && req.url !== '/room') || req.headers.origin !== allowed ||
         (local && req.headers.host !== new URL(origin).host) || ws.clients.size >= 64) {
       socket.destroy()
       return
     }
-    ws.handleUpgrade(req, socket, head, client => accept(client, local))
+    ws.handleUpgrade(req, socket, head, outbound ? bridgeGuest : client => accept(client, local))
   })
   server.on('error', err => {
+    if (desktop && local && !origin && err.code === 'EADDRINUSE' && err.port) {
+      server.listen(0, '127.0.0.1')
+      return
+    }
     console.error(err.code === 'EADDRINUSE' ? '端口已被占用。请检查是否已经启动同频。' : err.message)
     process.exit(1)
   })
   return server
 }
 const guests = endpoint(false)
+if (desktop) {
+  const control = createInterface({ input: process.stdin })
+  control.on('line', command => { if (command === 'exit') process.exit(0) })
+  control.on('close', () => process.exit(0))
+}
 guests.listen(Number(process.env.GUEST_PORT || 0), '127.0.0.1', () => {
   const host = endpoint(true)
-  host.listen(port, '127.0.0.1', () => {
+  host.once('listening', () => {
     origin = 'http://127.0.0.1:' + host.address().port
+    if (desktop) return console.log('SQUADCAST_READY ' + origin)
     console.log('同频 SquadCast  ' + origin + '\n保持此窗口运行。结束时按 Ctrl+C。')
     if (process.argv.includes('--open') && process.platform === 'win32') {
       const opener = spawn('rundll32.exe', ['url.dll,FileProtocolHandler', origin], { windowsHide: true, stdio: 'ignore' })
@@ -72,6 +86,7 @@ guests.listen(Number(process.env.GUEST_PORT || 0), '127.0.0.1', () => {
     }
     if (publicUrl) console.log('HTTPS 反向代理访客端口 ' + guests.address().port)
   })
+  host.listen(port, '127.0.0.1')
 })
 
 function send(member, packet) {

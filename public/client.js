@@ -4,12 +4,14 @@ import { profiles, allocate } from './quality.js'
 import { getRooms, forgetRoom, saveRoom, restoreControl, rememberControl } from './preferences.js'
 import { setupKeys, combination, vkOf } from './shortcuts.js'
 import { prepareVoice, createVoice, thresholdLevel } from './voice.js'
+import { parseInvitation } from './invitation.js'
 
 const $ = id => document.getElementById(id)
 let plan = new Map()
 const links = new Map(), rows = new Map()
 const local = location.hostname === '127.0.0.1'
 let key = location.hash.slice(1)
+let joining = false, destination, copyOnReady = false
 let socket, self, members = [], sharer, owner, iceServers, limit, locked, publicOrigin
 let mic, micStream, display, pendingDisplay, deaf = false, pttDown = false, context
 let reconnect, attempts = 0, online = false, publishing = false
@@ -21,7 +23,27 @@ const keys = setupKeys(changeKey)
 const talkKey = () => keys.name(globalPTT ? 'nativeTalk' : 'talk')
 const quality = () => profiles[$('quality').value]
 const genNick = () => ['夜行松鼠','海盐汽水','极光船长','橘子星人','薄荷企鹅','月球来客'][Math.floor(Math.random()*6)] + Math.floor(Math.random()*90 + 10)
-$('nickname').value = localStorage.getItem('nickname') || genNick()
+let nickname = localStorage.getItem('nickname') || genNick()
+let roomName = localStorage.getItem('roomName') ?? getRooms().find(r => r.host)?.name ?? ''
+const displayName = $('profileButton').querySelector('span')
+displayName.textContent = nickname
+$('profileButton').onclick = () => {
+  $('nickname').value = nickname
+  $('roomName').value = roomName
+  $('profile').showModal()
+  $('nickname').select()
+}
+$('editProfile').onsubmit = e => {
+  e.preventDefault()
+  nickname = $('nickname').value.trim() || genNick()
+  displayName.textContent = nickname
+  localStorage.setItem('nickname', nickname)
+  if (!$('roomField').hidden) {
+    roomName = $('roomName').value.trim()
+    localStorage.setItem('roomName', roomName)
+  }
+  $('profile').close()
+}
 $('shuffle').onclick = () => { $('nickname').value = genNick() }
 $('how').onclick = () => $('help').showModal()
 $('chime').checked = localStorage.getItem('chime') !== 'off'
@@ -58,9 +80,11 @@ function recentRooms() {
     select.textContent = room.host ? '重新开房' : '加入房间'
     select.onclick = () => {
       key = room.key || ''
-      $('roomName').value = room.name
+      destination = room.origin
+      joining = false
+      if (room.host) roomName = room.name
       $('rememberInvite').checked = !room.host
-      history.replaceState(null, '', key ? '/#' + key : '/')
+      history.replaceState(null, '', key && !destination ? '/#' + key : '/')
       $('recentBox').close()
       lobby()
       $('entry').requestSubmit()
@@ -71,8 +95,11 @@ function recentRooms() {
     remove.setAttribute('aria-label', '移除' + room.name)
     remove.onclick = () => {
       forgetRoom(room)
-      if (room.key === key) $('rememberInvite').checked = false
-      if (room.host && room.name === $('roomName').value) $('roomName').value = ''
+      if (room.key === key && room.origin === destination) $('rememberInvite').checked = false
+      if (room.host && room.name === roomName) {
+        roomName = ''
+        localStorage.removeItem('roomName')
+      }
       recentRooms()
     }
     row.append(name, select, remove)
@@ -84,11 +111,11 @@ $('recent').onclick = () => { recentRooms(); if (!$('recent').hidden) $('recentB
 $('clearRooms').onclick = () => {
   forgetRoom()
   $('rememberInvite').checked = false
-  $('roomName').value = ''
+  roomName = ''
+  localStorage.removeItem('roomName')
   recentRooms()
 }
-if (local) $('roomName').value = getRooms().find(r => r.host)?.name || ''
-$('rememberInvite').checked = !!key && getRooms().some(r => r.key === key)
+$('rememberInvite').checked = !!key && getRooms().some(r => !r.origin && r.key === key)
 for (const dialog of document.querySelectorAll('dialog')) {
   dialog.querySelector('.close').onclick = () => dialog.close()
   dialog.addEventListener('click', e => {
@@ -123,26 +150,57 @@ function playJoinChime() {
   }
 }
 function lobby(error = '') {
+  const guest = joining || !!key || !local
   document.body.classList.remove('inRoom')
-  $('lobby').hidden = $('how').hidden = false
+  $('lobby').hidden = $('lobbyTools').hidden = false
   $('roomTitle').hidden = true
-  $('roomField').hidden = !local || !!key
-  $('rememberField').hidden = !key || !!sessionStorage.getItem('owner-' + key)
+  $('roomField').hidden = guest
+  $('rememberField').hidden = !guest || (!joining && !!sessionStorage.getItem('owner-' + key))
   recentRooms()
   $('room').hidden = $('roomActions').hidden = true
-  $('title').textContent = key ? '加入小队' : '开个房间'
-  $('subtitle').textContent = key ? '取个昵称，和队友一起开黑。' : '共享游戏画面，和队友实时语音。'
+  $('title').textContent = guest ? '加入小队' : '一起开黑'
+  $('subtitle').textContent = joining ? '粘贴队友发来的完整邀请链接。' : guest ? '和队友一起语音、看游戏画面。' : '实时语音，分享游戏画面。'
+  $('entry').classList.toggle('joining', guest)
+  $('linkField').hidden = !joining
+  $('join').hidden = guest
+  $('join').disabled = $('profileButton').disabled = $('recent').disabled = false
+  $('joinLink').disabled = $('rememberInvite').disabled = false
   $('enter').disabled = !local && !key
-  $('enter').querySelector('span').textContent = key ? '加入房间' : '创建房间'
+  button('enter', guest ? 'arrow' : 'plus', guest ? '加入房间' : '创建房间')
   $('error').textContent = !local && !key ? '请用房主发来的完整邀请链接进入。' : error
   $('error').hidden = !$('error').textContent
-  $('home').hidden = !key || !local
+  $('home').hidden = !guest || !local
 }
 lobby()
+$('join').onclick = () => {
+  joining = true
+  lobby()
+  $('joinLink').focus()
+}
+$('home').onclick = () => {
+  if (socket) return finish()
+  key = ''
+  joining = false
+  destination = undefined
+  $('joinLink').value = ''
+  $('rememberInvite').checked = false
+  history.replaceState(null, '', '/')
+  lobby()
+}
+window.addEventListener('paste', e => {
+  if (!local || joining || key || socket || document.querySelector('dialog[open]')) return
+  const value = e.clipboardData?.getData('text')?.trim()
+  if (!parseInvitation(value, location.origin)) return
+  e.preventDefault()
+  $('join').click()
+  $('joinLink').value = value
+})
 window.addEventListener('hashchange', () => {
   if (self || socket) return
+  destination = undefined
+  joining = false
   key = location.hash.slice(1)
-  $('rememberInvite').checked = !!key && getRooms().some(r => r.key === key)
+  $('rememberInvite').checked = !!key && getRooms().some(r => !r.origin && r.key === key)
   lobby()
 })
 function send(type, fields = {}) {
@@ -150,27 +208,39 @@ function send(type, fields = {}) {
 }
 $('entry').onsubmit = e => {
   e.preventDefault()
-  const name = $('nickname').value.trim()
-  if (!name) { $('nickname').focus(); return }
-  localStorage.setItem('nickname', name)
-  const saved = getRooms().find(r => key ? r.key === key : r.host && r.name === ($('roomName').value.trim() || '游戏小队'))
+  if (socket) return
+  if (joining) {
+    const invitation = parseInvitation($('joinLink').value, location.origin)
+    if (!invitation) {
+      lobby('链接格式不对，请粘贴队友复制的完整邀请。')
+      $('joinLink').select()
+      return
+    }
+    key = invitation.key
+    destination = invitation.origin === location.origin ? undefined : invitation.origin
+  }
+  localStorage.setItem('nickname', nickname)
+  const saved = getRooms().find(r => key ? r.key === key && r.origin === destination : r.host && r.name === (roomName || '游戏小队'))
   restoreRoom(saved)
   if (!window.RTCPeerConnection || !window.isSecureContext) return lobby('请使用新版 Chrome 或 Edge 打开完整链接。')
   context = new AudioContext({ latencyHint: 'interactive' })
   context.resume().catch(() => {})
-  $('enter').disabled = true
+  $('enter').disabled = $('join').disabled = $('profileButton').disabled = $('recent').disabled = true
+  $('joinLink').disabled = $('rememberInvite').disabled = true
   $('enter').querySelector('span').textContent = '连接中…'
   $('error').hidden = true
-  connect(name)
+  connect(nickname, Date.now() + 9000)
 }
-function connect(name) {
+function connect(name, retryUntil = 0) {
   const reconnecting = !!self
-  const ws = socket = new WebSocket(location.origin.replace(/^http/, 'ws') + '/room')
+  const ws = socket = new WebSocket(location.origin.replace(/^http/, 'ws') + (destination ? '/guest' : '/room'))
   const deadline = setTimeout(() => ws.close(), 12000)
   ws.onopen = () => {
-    if (ws === socket) send('join', {
-      key, name, resume, watch: $('watchMode').value, owner: sessionStorage.getItem('owner-' + key),
-      roomName: $('roomName').value.trim(), hotkey: local ? keys.global : undefined
+    if (ws !== socket) return
+    const identity = { key, name, resume, watch: $('watchMode').value }
+    send('join', destination ? { ...identity, origin: destination } : {
+      ...identity, owner: sessionStorage.getItem('owner-' + key),
+      roomName, hotkey: local ? keys.global : undefined
     })
   }
   ws.onmessage = e => {
@@ -196,10 +266,11 @@ function connect(name) {
         document.title = msg.roomName + ' · 同频'
         if (!reconnecting) {
           if (owner) {
-            $('roomName').value = msg.roomName
+            roomName = msg.roomName
+            localStorage.setItem('roomName', roomName)
             activeRoom = { name: msg.roomName, host: true }
-          } else if ($('rememberInvite').checked) activeRoom = { key, name: msg.roomName, host: false }
-          else forgetRoom({ host: false, key })
+          } else if ($('rememberInvite').checked) activeRoom = { key, origin: destination, name: msg.roomName, host: false }
+          else forgetRoom({ host: false, key, origin: destination })
           rememberRoom()
           $('roomList').replaceChildren()
         }
@@ -208,12 +279,13 @@ function connect(name) {
         if (!reconnecting) $('ptt').checked = false
         if (mic && globalPTT && $('ptt').checked) requestPTT(true)
         if (owner) sessionStorage.setItem('owner-' + key, owner)
-        history.replaceState(null, '', '/#' + key)
+        if (!destination) history.replaceState(null, '', '/#' + key)
+        $('joinLink').value = ''
         iceServers = msg.iceServers
         limit = msg.maxMembers
         document.body.classList.add('inRoom')
         $('room').hidden = $('roomActions').hidden = false
-        $('lobby').hidden = $('how').hidden = true
+        $('lobby').hidden = $('lobbyTools').hidden = true
         if (!reconnecting) setMic(true)
         else send('mic', { on: !!mic?.enabled })
         break
@@ -238,6 +310,7 @@ function connect(name) {
         publicOrigin = msg.publicOrigin
         if (publicOrigin) publishing = false
         locked = msg.locked
+        if (copyOnReady && !locked && $('inviteBox').open) prepareInvite()
         sharer = msg.sharer
         if (restoring) {
           if (sharer === self && !display && !pendingDisplay) send('share', { on: false })
@@ -265,7 +338,7 @@ function connect(name) {
         break
       case 'notice': notice(msg.text); break
       case 'publishFailed':
-        publishing = false
+        copyOnReady = publishing = false
         $('tunnelError').textContent = msg.text
         $('tunnelError').hidden = false
         inviteState()
@@ -286,11 +359,17 @@ function connect(name) {
       4005: '重连资格已过期，请重新加入房间。'
     }
     if (e.code === 4001 && key) {
-      forgetRoom({ host: false, key })
+      forgetRoom({ host: false, key, origin: destination })
       $('rememberInvite').checked = false
     }
+    // 临时邀请刚生成时，入口可能已注册但 DNS 还未生效。仅重试首次连接的网络错误。
+    if (!self && destination && [1006, 1011].includes(e.code) && attempts < 3 && Date.now() < retryUntil) {
+      $('enter').querySelector('span').textContent = '正在重试连接…'
+      reconnect = setTimeout(() => connect(name, retryUntil), 1200 * ++attempts)
+      return
+    }
     if (errors[e.code] || !self) {
-      finish(errors[e.code] || '暂时连不上房间，请检查网络和启动窗口。')
+      finish(errors[e.code] || '暂时连不上房间，请检查网络或请房主重新邀请。')
       return
     }
     // 信令短断与媒体断开分开处理。原采集和直连有明确的最长保留时间。
@@ -331,8 +410,12 @@ function finish(error) {
   context = null
   document.querySelectorAll('dialog[open]').forEach(d => d.close())
   if (document.fullscreenElement) document.exitFullscreen().catch(() => {})
-  if (!error && local) {
-    sessionStorage.removeItem('owner-' + key)
+  if (local && (!error || destination || joining)) {
+    if (destination && error) $('joinLink').value = destination + '/#' + key
+    if (!destination && !error) sessionStorage.removeItem('owner-' + key)
+    joining = !!error
+    if (!error) $('joinLink').value = ''
+    destination = undefined
     key = ''
     history.replaceState(null, '', '/')
   }
@@ -347,7 +430,7 @@ function finish(error) {
   plan.clear()
   $('networkStats').replaceChildren()
   $('watchMode').value = 'auto'
-  deaf = pttDown = publishing = false
+  deaf = pttDown = publishing = copyOnReady = false
   members = []
   attempts = 0
   $('toast').hidden = true
@@ -430,7 +513,7 @@ function setupOverlay() {
   for (const id of ['overlay','corner','opacity']) $(id).disabled = !globalPTT
   $('opacityLabel').textContent = $('opacity').value + '%'
   $('overlayState').textContent = globalPTT ? ($('overlay').checked ? '正在启动悬浮窗…' : '在主屏幕上方显示小队状态。')
-    : '游戏悬浮窗需要 Windows 便携版房主启动。'
+    : 'Windows 桌面版房主可以开启游戏悬浮窗。'
   pushOverlay(true)
 }
 function overlayStatus(state) {
@@ -537,25 +620,28 @@ function refresh() {
   const streamer = members.find(m => m.id === sharer)
   const voiceOnly = !mine && $('watchMode').value === 'voice'
   const remote = links.get(sharer)
-  $('status').textContent = !online ? '重连中…' : locked ? '已锁房' : publicOrigin ? '已联网' : '仅本机'
+  $('status').textContent = !online ? '重连中…' : deaf ? '已静音收听' : locked ? '已锁房' : '已连接'
   $('status').classList.toggle('warn', !online)
   $('lock').hidden = !owner
   $('lock').disabled = !online
   $('watchChoice').hidden = mine
   $('watchMode').disabled = !online
   $('viewers').hidden = !mine
-  $('lock').title = locked ? '解锁房间' : '锁定房间'
-  icon($('lock').firstElementChild, locked ? 'lock' : 'unlock')
+  button('lock', locked ? 'unlock' : 'lock', locked ? '解锁房间' : '锁定房间')
+  $('lockHint').textContent = locked ? '房间已锁定，已在房内的成员仍可重连。'
+    : owner ? '锁定后，其他人无法使用链接加入。' : '房间未锁定，只有房主可以锁定。'
+  $('localCopy').hidden = !local || !!destination || locked
   $('count').textContent = members.length + ' / ' + limit
-  $('solo').hidden = members.length > 1
-  $('invite').disabled = $('inviteAgain').disabled = !online
+  $('invite').disabled = !online
   $('leave').title = owner ? '结束房间，所有队友将离开' : '离开房间'
-  $('leave').querySelector('span').textContent = owner ? '结束房间' : '离开'
+  $('leave').querySelector('span').textContent = owner ? '结束房间' : '退出房间'
+  $('leave').setAttribute('aria-label', $('leave').querySelector('span').textContent)
   const micLabel = !mic ? (openingMic ? '取消开麦' : '开麦') : $('ptt').checked ? (pttDown ? '说话中' : '按 ' + talkKey() + ' 说话') : '关麦'
   button('mic', mic?.enabled ? 'mic' : 'micOff', micLabel, micLabel + '（' + [keys.name('mic'), shortcut].filter(Boolean).join(' / ') + '）')
   $('mic').classList.toggle('active', !!mic)
   button('deafen', deaf ? 'mute' : 'headphones', deaf ? '恢复收听' : '静音收听', (deaf ? '恢复收听' : '关闭收听，麦克风不变') + ' (' + keys.name('deafen') + ')')
   $('deafen').classList.toggle('danger', deaf)
+  $('deafen').setAttribute('aria-pressed', String(deaf))
   button('share', mine ? 'stop' : 'share', mine ? '停止共享' : sharer ? '队友共享中' : '共享屏幕')
   $('share').classList.toggle('danger', mine)
   $('share').disabled = (!online && !mine) || !!pendingDisplay || (!!sharer && !mine)
@@ -570,10 +656,10 @@ function refresh() {
   video.hidden = $('watch').hidden = $('liveBar').hidden = !playing
   $('stage').classList.toggle('playing', playing)
   $('empty').hidden = playing
-  $('emptyTitle').textContent = !online ? '正在重新连接…' : voiceOnly ? '仅语音' : sharer ? '正在接收画面…' : '房间已就绪'
+  $('emptyTitle').textContent = !online ? '正在重新连接…' : voiceOnly ? '仅语音' : sharer ? '正在接收画面…' : members.length === 1 ? '等队友加入' : '小队已集结'
   $('emptyHint').textContent = !online ? '正在尝试保留通话，30 秒内自动重连'
-    : voiceOnly ? (streamer ? streamer.name + ' 正在共享，切换观看模式即可观看' : '不接收画面和游戏声音，仍可和队友聊天')
-    : sharer ? (streamer?.name || '队友') + ' 正在共享' : '共享游戏窗口，或只和队友语音聊天'
+    : voiceOnly ? (streamer ? streamer.name + ' 正在共享，可在「设置 → 画面」恢复观看' : '不接收画面和游戏声音，仍可和队友聊天')
+    : sharer ? (streamer?.name || '队友') + ' 正在共享' : members.length === 1 ? '点下方「邀请队友」，把链接发给朋友' : '点「共享屏幕」让队友看到游戏画面'
   $('streamer').textContent = mine ? '你正在共享' : streamer?.name || ''
   $('gameControl').hidden = mine || !streamer?.sound
   $('noSound').hidden = !mine && !!streamer?.sound
@@ -672,36 +758,61 @@ setInterval(async () => {
 function inviteState() {
   $('online').hidden = !!publicOrigin || !owner || locked
   $('urlRow').hidden = !publicOrigin || locked
-  $('localCopy').hidden = !local || !!publicOrigin || locked
-  $('publish').disabled = publishing
-  $('publish').textContent = publishing ? '正在连接临时入口…' : '生成异地链接'
-  $('inviteHint').textContent = locked ? '房间已锁定。解锁后队友才能加入。'
-    : publicOrigin ? '将链接发给信任的队友。对方用浏览器打开即可加入，无需安装。'
-    : owner ? '目前仅限本机。生成异地链接后，队友可以从其他网络加入，房间结束后链接失效。' : '请房主生成异地链接。'
+  $('unlock').hidden = !locked || !owner
+  $('publish').hidden = publishing
+  $('publish').disabled = $('unlock').disabled = !online
+  $('inviteTitle').textContent = publishing ? '正在准备邀请…' : locked ? '房间已锁定' : '邀请队友'
+  $('inviteHint').textContent = locked ? (owner ? '解锁后，持有邀请的队友就能加入。' : '请房主先解锁房间。')
+    : publicOrigin ? '把链接发给信任的队友，对方用浏览器打开就能加入。'
+    : publishing ? '准备好后会自动复制链接。关闭此窗口可取消复制。'
+    : owner ? '暂时无法生成邀请，请检查网络后重试。' : '请房主先邀请队友。'
   $('address').value = publicOrigin ? publicOrigin + '/#' + key : ''
 }
-$('invite').onclick = $('inviteAgain').onclick = () => { inviteState(); $('inviteBox').showModal() }
-$('publish').onclick = () => {
-  publishing = true
-  $('tunnelError').hidden = true
+function prepareInvite() {
+  if (publicOrigin) {
+    copyOnReady = false
+    copy(publicOrigin + '/#' + key)
+  } else if (owner && !publishing) {
+    publishing = true
+    $('tunnelError').hidden = true
+    send('publish')
+  }
+}
+$('invite').onclick = () => {
+  if (!$('inviteBox').open) $('inviteBox').showModal()
+  copyOnReady = !locked
+  if (copyOnReady) prepareInvite()
   inviteState()
-  send('publish')
+}
+$('inviteBox').onclose = () => { copyOnReady = false }
+$('publish').onclick = () => $('invite').click()
+$('unlock').onclick = () => {
+  copyOnReady = true
+  send('lock', { on: false })
 }
 $('lock').onclick = () => send('lock', { on: !locked })
-async function copy(value) {
+async function copy(value, localTest = false) {
+  const current = self
   try {
     await navigator.clipboard.writeText(value)
+    if (current !== self) return
     $('inviteBox').close()
-    notice(publicOrigin ? '邀请链接已复制' : '已复制本机链接，可在新标签页测试')
+    notice(localTest ? '已复制本机链接，可在本机浏览器测试' : '邀请链接已复制，发给队友即可')
   } catch {
+    if (current !== self) return
+    if (!$('inviteBox').open) $('inviteBox').showModal()
+    $('online').hidden = true
     $('urlRow').hidden = false
     $('address').value = value
     $('address').select()
     $('inviteHint').textContent = '请手动复制下方链接。'
   }
 }
-$('copy').onclick = () => copy($('address').value)
-$('localCopy').onclick = () => copy(location.href)
+$('copy').onclick = () => copy($('address').value, $('address').value.startsWith(location.origin + '/'))
+$('localCopy').onclick = () => {
+  $('settingsBox').close()
+  copy(location.origin + '/#' + key, true)
+}
 
 function bandwidth() {
   const max = [...plan.values()].reduce((sum, p) => sum + p.bitrate, 0) / 1e6
@@ -964,7 +1075,7 @@ async function setMic(on, deviceId = preferredInput) {
   } catch (error) {
     if (current !== micRequest) return
     console.warn('启用麦克风失败', error.name)
-    const text = prev ? '切换失败，已保留原麦克风。' : '当前已关麦。请检查浏览器版本、麦克风权限和设备，再点「开麦」。'
+    const text = prev ? '切换失败，已保留原麦克风。' : '当前已关麦。请检查麦克风权限和设备，再点「开麦」。'
     if ($('settingsBox').open) $('audioHint').textContent = text
     else notice(text)
     $('device').value = preferredInput

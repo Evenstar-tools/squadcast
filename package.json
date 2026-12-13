@@ -1,6 +1,6 @@
 {
   "name": "squadcast-room",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "description": "游戏小队的 WebRTC 屏幕共享和语音房",
   "repository": "github:Evenstar-tools/squadcast",
   "private": true,

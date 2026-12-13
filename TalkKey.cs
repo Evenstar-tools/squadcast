@@ -200,9 +200,10 @@ internal sealed class SquadOverlay : Form
     {
         get
         {
-            const int Layered = 0x80000, Transparent = 0x20, NoActivate = 0x8000000, ToolWindow = 0x80;
+            // 隐藏启动时仅设置 Form.TopMost 可能丢失置顶样式，在创建句柄时一并指定。
+            const int Layered = 0x80000, Transparent = 0x20, NoActivate = 0x8000000, ToolWindow = 0x80, AlwaysOnTop = 0x8;
             CreateParams p = base.CreateParams;
-            p.ExStyle |= Layered | Transparent | NoActivate | ToolWindow;
+            p.ExStyle |= Layered | Transparent | NoActivate | ToolWindow | AlwaysOnTop;
             return p;
         }
     }
