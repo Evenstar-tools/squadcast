@@ -43,13 +43,18 @@ function observeRoom() {
       })
     }
   }
-  // 记录浏览器实际排程的两个主音，检查进房只响一次。
+  // 只记录提示音主音，忽略泛音和模拟游戏声。
   window.bells = []
   const start = OscillatorNode.prototype.start
   OscillatorNode.prototype.start = function (...args) {
     if (this.frequency.value < 1000) window.bells.push(this.frequency.value)
     return start.apply(this, args)
   }
+}
+
+const joined = [880, 659.25], micOff = [784, 523.25], micOn = [523.25, 784]
+async function checkBells(page, ...expected) {
+  assert.deepEqual(await page.evaluate(() => window.bells.splice(0)), expected.flat())
 }
 
 async function enter(name, url, roomName) {
@@ -210,6 +215,8 @@ try {
   await members(2, host, guest)
   await Promise.all([voice(host, true), voice(guest, true)])
   await host.locator('.member.speaking').filter({ hasText: '队友甲' }).waitFor()
+  await checkBells(host, joined, joined)
+  await checkBells(guest, joined)
   console.log('房主和队友进房默认双向通话通过')
   await host.locator('#share').click()
   await video(guest)
@@ -218,22 +225,36 @@ try {
   await host.locator('#mic').click()
   await Promise.all([voice(host, true), voice(guest, false)])
   assert.equal(await host.evaluate(() => activeMeters), 0, '关麦后音量检测器未释放')
+  await checkBells(host, micOff)
+  await checkBells(guest)
   await host.keyboard.press('m')
   await voice(guest, true)
+  await checkBells(host, micOn)
   await guest.keyboard.press('m')
   await voice(host, false)
   await guest.locator('#mic').click()
   await voice(host, true)
-  console.log('按钮及 M 键关麦、恢复通过')
+  await checkBells(guest, micOff, micOn)
+  console.log('按钮和 M 键开关麦、本人提示音通过')
+
+  await guest.click('#settings')
+  await guest.click('[data-tab="keyPage"]')
+  await guest.check('#ptt')
+  await guest.keyboard.press('Escape')
+  await guest.keyboard.down('v')
+  await guest.keyboard.down('v')
+  await guest.keyboard.up('v')
+  await guest.click('#settings')
+  await guest.click('[data-tab="keyPage"]')
+  await guest.uncheck('#ptt')
+  await guest.keyboard.press('Escape')
+  await checkBells(guest, micOff, micOn, micOff, micOn)
 
   const late = await enter('队友乙', invite)
   await members(3, host, guest, late)
   await Promise.all([video(guest), video(late), voice(late, true)])
   await late.locator('#mic.active').waitFor()
-  const chimes = [[host, 3], [guest, 2], [late, 1]]
-  for (const [page, count] of chimes) {
-    assert.deepEqual(await page.evaluate(() => window.bells), Array(count).fill([880, 659.25]).flat())
-  }
+  for (const page of [host, guest, late]) await checkBells(page, joined)
   console.log('自己入房及队友加入提示音通过')
   console.log('中途加入及一对多画面、语音通过')
 
@@ -249,7 +270,9 @@ try {
   await guest.locator('#networkBox').waitFor()
   await guest.waitForFunction(() => /\d\s*(ms|[km]bps|毫秒)/i.test(document.querySelector('#networkStats').innerText))
   await guest.keyboard.press('Escape')
+  await guest.keyboard.press('d')
   await guest.locator('#mic').click()
+  await guest.keyboard.press('d')
   await late.locator('#mic').click()
   await watch(late, 'voice')
   await viewers(host, 1)
@@ -278,9 +301,10 @@ try {
   await members(3, host, guest, late)
   await Promise.all([video(guest), video(late), viewers(host, 2)])
   assert.equal(await host.evaluate(() => window.captures), 2, '房主重连后重复选屏')
-  for (const [page, count] of chimes) {
-    assert.equal(await page.evaluate(() => window.bells.length), count * 2, '自动重连重复响铃')
-  }
+  // 静音收听时不响，恢复收听和重连均不补播。
+  await checkBells(guest)
+  await checkBells(host, micOff, micOn)
+  await checkBells(late, micOff)
   console.log('锁房保留身份和关麦状态、信令恢复无需重选屏通过')
 
   await late.locator('#leave').click()
@@ -338,6 +362,11 @@ try {
   await guest.keyboard.press('j')
   await guest.locator('#mic.active').waitFor({ state: 'hidden' })
   await voice(host, false)
+  await checkBells(guest, joined, micOff)
+  await guest.click('#settings')
+  assert.equal(await guest.isChecked('#micChime'), true)
+  await guest.uncheck('#micChime')
+  await guest.keyboard.press('Escape')
   await guest.locator('#leave').click()
   await members(1, host)
   await guest.reload()
@@ -355,11 +384,17 @@ try {
   }, [deviceName, outputName])
   assert.equal(await guest.locator('#gain').inputValue(), '125')
   assert.equal(await guest.locator('#threshold').inputValue(), '20')
+  assert.equal(await guest.isChecked('#micChime'), false)
+  assert.equal(await guest.isChecked('#chime'), true)
   await guest.keyboard.press('Escape')
   await guest.keyboard.press('m')
   assert.equal(await guest.locator('#mic.active').count(), 1, '旧按键应失效')
   await guest.keyboard.press('j')
   await guest.locator('#mic.active').waitFor({ state: 'hidden' })
+  await guest.keyboard.press('j')
+  await guest.locator('#mic.active').waitFor()
+  await checkBells(guest, joined)
+  console.log('关闭开关麦提示音后重进仍生效，进房提示音独立通过')
   await host.locator('#leave').click()
   await guest.locator('#error').waitFor()
   assert.equal(await guest.locator('#recent').isVisible(), false, '失效邀请须清除')

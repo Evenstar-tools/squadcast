@@ -130,6 +130,10 @@
     </nav>
     <section id="voicePage">
       <button id="deafen" title="关闭收听 (D)"><i data-icon="headphones"></i><span>静听</span></button>
+      <div class="audioChecks">
+        <label class="check"><input type="checkbox" id="micChime" checked>开关麦提示音</label>
+        <label class="check"><input type="checkbox" id="chime" checked>进房提示音</label>
+      </div>
       <label for="device">麦克风</label>
       <select id="device"><option value="">系统默认麦克风</option></select>
       <label for="output">扬声器或耳机</label>
@@ -145,7 +149,6 @@
         <label class="check"><input type="checkbox" id="noise" checked>降噪</label>
         <label class="check"><input type="checkbox" id="echo" checked>回声消除</label>
         <label class="check"><input type="checkbox" id="autoGain" checked>自动增益</label>
-        <label class="check"><input type="checkbox" id="chime" checked>进房提示音</label>
       </div>
     </section>
     <section id="keyPage" hidden>
