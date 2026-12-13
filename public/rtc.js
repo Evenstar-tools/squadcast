@@ -1,3 +1,22 @@
+const pingLabel = 'squadcast-ping'
+const pingLifetime = 5500
+const validDelay = n => Number.isFinite(n) && n >= 0
+
+function selectedPair(report) {
+  let selected, nominated, count = 0
+  for (const s of report.values()) {
+    if (s.type === 'transport' && s.selectedCandidatePairId) {
+      const pair = report.get(s.selectedCandidatePairId)
+      if (pair && (!pair.state || pair.state === 'succeeded')) return pair
+    }
+    if (s.type !== 'candidate-pair' || s.state !== 'succeeded') continue
+    if (s.selected) selected = s
+    if (s.nominated) { nominated = s; count++ }
+  }
+  // 部分浏览器不提供 transport。多条候选都被提名时不能随意取其中一条。
+  return selected || (count === 1 ? nominated : undefined)
+}
+
 // 固定每对队友的轨道顺序。换屏、静音或切换分享者都复用原来的连接。
 export class Link {
   constructor(id, caller, options) {
@@ -39,13 +58,55 @@ export class Link {
       if (pc.connectionState === 'connected') {
         this.attempts = 0
         if (pc.signalingState === 'stable') clearTimeout(this.retry)
-      } else if (['failed', 'disconnected'].includes(pc.connectionState)) this.retryLater(2500)
+      } else {
+        this.lastPing = this.pendingPing = null
+        if (['failed', 'disconnected'].includes(pc.connectionState)) this.retryLater(2500)
+      }
       options.refresh()
     }
     if (caller) {
       for (const kind of ['audio', 'video', 'audio']) pc.addTransceiver(kind, { direction: 'sendrecv' })
+      // 首次 offer 时一并协商，避免为测延迟再次协商或要求用户开麦。
+      try { this.bindPing(pc.createDataChannel(pingLabel, { ordered: false, maxRetransmits: 0 })) } catch {}
       this.work(() => this.offer(false))
+    } else {
+      pc.ondatachannel = e => this.bindPing(e.channel)
     }
+  }
+
+  get ping() {
+    if (!this.closed && this.pc.connectionState === 'connected' && this.lastPing &&
+        performance.now() - this.lastPing.time < pingLifetime) return this.lastPing.ms
+  }
+  bindPing(channel) {
+    if (this.closed || channel.label !== pingLabel || this.pingChannel) return channel.close()
+    this.pingChannel = channel
+    this.pingSequence = 0
+    channel.onmessage = ({ data }) => {
+      if (typeof data !== 'string' || data.length > 12 || channel.readyState !== 'open') return
+      if (/^p\d+$/.test(data) && !channel.bufferedAmount) {
+        channel.send('r' + data.slice(1))
+      } else if (this.pendingPing && data === 'r' + this.pingSequence) {
+        // 仅使用本机时钟，忽略丢失后迟到的旧回复。
+        const time = performance.now(), elapsed = time - this.pendingPing.time
+        this.pendingPing = null
+        if (elapsed < pingLifetime) this.lastPing = { time, ms: Math.round(elapsed) }
+      }
+    }
+  }
+  samplePing(seconds) {
+    if (this.closed || this.pc.connectionState !== 'connected') return
+    const time = performance.now()
+    if (validDelay(seconds)) {
+      this.pendingPing = null
+      this.lastPing = { time, ms: Math.round(seconds * 1000) }
+      return
+    }
+    // 仅当浏览器没有传输统计时，在现有统计周期内发送一个短探测包。
+    const channel = this.pingChannel
+    if (channel?.readyState !== 'open' || channel.bufferedAmount) return
+    this.pendingPing = { time }
+    channel.send('p' + ++this.pingSequence)
   }
 
   work(fn) {
@@ -189,19 +250,24 @@ export class Link {
   async collect() {
     const sender = this.pc.getTransceivers()[1]?.sender
     const track = sender?.track
-    const report = await this.pc.getStats()
-    if (this.closed || sender?.track !== track) return {}
+    let report
+    try { report = await this.pc.getStats() }
+    catch {
+      if (this.closed) return {}
+      this.samplePing()
+      return { rtt: this.ping }
+    }
+    if (this.closed) return {}
     const result = {}
+    const pair = selectedPair(report)
+    let delay = pair?.currentRoundTripTime
+    if (pair) result.relay = [pair.localCandidateId, pair.remoteCandidateId].some(id => report.get(id)?.candidateType === 'relay')
+    const available = pair?.availableOutgoingBitrate
+    if (sender?.track !== track) return { rtt: this.ping }
     const previous = this.previous
     this.previous = new Map()
-    let available, outgoingLoss, sending = false
+    let outgoingLoss, sending = false
     for (const s of report.values()) {
-      if (s.type === 'transport' && s.selectedCandidatePairId) {
-        const pair = report.get(s.selectedCandidatePairId)
-        if (pair?.currentRoundTripTime != null) result.rtt = Math.round(pair.currentRoundTripTime * 1000)
-        result.relay = [pair?.localCandidateId, pair?.remoteCandidateId].some(id => report.get(id)?.candidateType === 'relay')
-        available = pair?.availableOutgoingBitrate
-      }
       const sendingVideo = s.type === 'outbound-rtp' && s.kind === 'video' && !!track
       if (!sendingVideo && s.type !== 'inbound-rtp' && s.type !== 'remote-inbound-rtp') continue
       const prev = previous?.get(s.id)
@@ -210,6 +276,8 @@ export class Link {
       const delta = key => s[key] - prev?.[key]
       if (s.type === 'remote-inbound-rtp') {
         if (s.kind === 'video' && !track) continue
+        if (!validDelay(delay) && validDelay(s.roundTripTime) &&
+            (!prev || delta('roundTripTimeMeasurements') > 0)) delay = s.roundTripTime
         if (s.fractionLost >= 0) {
           const loss = s.fractionLost <= 1 ? s.fractionLost * 100 : s.fractionLost * 100 / 256
           if (s.kind === 'video') outgoingLoss = loss
@@ -240,6 +308,8 @@ export class Link {
         result.reason = s.qualityLimitationReason
       } else result.fps = s.framesPerSecond
     }
+    this.samplePing(delay)
+    result.rtt = this.ping
     if (track && this.capKbps != null) {
       // 切换窗口大小时采集尺寸可能变化，按新尺寸重算每位观众的缩放比例。
       const { width, height } = track.getSettings()
@@ -282,7 +352,13 @@ export class Link {
   close() {
     this.closed = true
     clearTimeout(this.retry)
-    this.pc.onconnectionstatechange = this.pc.onicecandidate = this.pc.ontrack = null
+    this.pc.onconnectionstatechange = this.pc.onicecandidate = this.pc.ontrack = this.pc.ondatachannel = null
+    if (this.pingChannel) {
+      this.pingChannel.onmessage = null
+      this.pingChannel.close()
+      this.pingChannel = null
+    }
+    this.pendingPing = this.lastPing = null
     for (const key of this.slots) this.detach(key)
     this.pc.close()
     this.voiceReceiver = null

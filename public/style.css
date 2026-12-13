@@ -200,6 +200,31 @@ hr { margin:20px 0 16px; border:0; border-top:1px solid #354152 }
 #roomName { width:100%; padding:0 14px; height:50px; border:1px solid #425168; background:#121e30ed; color:var(--ink); border-radius:12px; font-size:16px }
 #rememberField { margin:16px 0 0; color:#cad7e7 }
 #roomTitle { color:#d7e1ed; margin:0 auto 0 22px; border-left:1px solid #415065; padding-left:20px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis }
+#roomCode { min-height:36px; padding:0 12px; color:var(--lime); background:#1a302a; font-variant-numeric:tabular-nums; letter-spacing:.04em }
+#roomCode.pending { color:#ffce96; background:#392f21 }
+#roomCode span::before { content:"房间号"; margin-right:9px; font-size:13px; font-weight:500 }
+#roomCode svg { width:16px; height:16px }
+#roomCode:hover { background:#294940 }
+#ping { color:var(--lime); font-size:14px; font-variant-numeric:tabular-nums; white-space:nowrap }
+#ping.slow { color:#ffce96 }
+#roomActions { margin-left:8px }
+#numberTools { margin-top:18px; padding-top:12px; border-top:1px solid var(--line) }
+#numberTools button { margin:4px 0; padding:0; color:var(--lime) }
+@media (max-width:910px) {
+  #roomCode span::before,.inRoom .logo span { display:none }
+  #roomCode { padding:0 8px; gap:6px; font-size:14px }
+}
+@media (max-width:700px) {
+  .inRoom header:has(#roomCode:not([hidden])) .logo { display:none }
+  #roomCode { letter-spacing:0; flex-shrink:0 }
+  #roomActions { margin-left:auto }
+  #roomActions:has(#ping:not([hidden])) #status:not(.warn) { display:none }
+}
+@media (max-width:380px) {
+  .inRoom header { padding:0 8px; gap:3px }
+  #ping { font-size:12px }
+  #roomCode i { display:none }
+}
 #roomList article { display:flex; align-items:center; gap:8px; border-bottom:1px solid var(--line); padding:12px 0 }
 #roomList strong { flex:1; overflow-wrap:anywhere }
 #roomList button { padding:0 9px; min-height:38px; font-size:14px }

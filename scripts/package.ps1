@@ -59,18 +59,21 @@ try {
     $helper = Join-Path $bin 'TalkKey.exe'
     & $csc /nologo /target:exe /optimize+ /codepage:65001 /r:System.Windows.Forms.dll /r:System.Drawing.dll /r:System.Web.Extensions.dll "/out:$helper" (Join-Path $root 'TalkKey.cs')
     if ($LASTEXITCODE -ne 0) { throw 'TalkKey 编译失败。' }
-    Copy-Item -LiteralPath "$root/server.mjs", "$root/tunnel.mjs", "$root/guest.mjs" -Destination $app
+    Copy-Item -LiteralPath "$root/server.mjs", "$root/tunnel.mjs", "$root/guest.mjs", "$root/room-id.mjs", "$root/package.json" -Destination $app
     $null = New-Item -ItemType Directory -Path "$app/public", "$app/node_modules"
-    foreach ($file in 'index.html', 'camp.svg', 'mark.svg', 'style.css', 'client.js', 'icons.js', 'rtc.js', 'quality.js', 'voice.js', 'shortcuts.js', 'preferences.js', 'invitation.js') {
+    foreach ($file in 'index.html', 'camp.svg', 'mark.svg', 'style.css', 'client.js', 'icons.js', 'rtc.js', 'quality.js', 'voice.js', 'shortcuts.js', 'preferences.js', 'invitation.js', 'numbers.js', 'verify-room.js') {
         Copy-Item -LiteralPath "$root/public/$file" -Destination "$app/public"
     }
     Copy-Item -LiteralPath $ws -Destination "$app/node_modules/ws" -Recurse
+    $null = New-Item -ItemType Directory -Path "$app/node_modules/peerjs/dist"
+    Copy-Item -LiteralPath "$root/node_modules/peerjs/dist/peerjs.min.js" -Destination "$app/node_modules/peerjs/dist/"
+    Copy-Item -LiteralPath "$root/node_modules/peerjs/LICENSE" -Destination "$app/node_modules/peerjs/"
 
     & "$PSScriptRoot/desktop.ps1" -Package $package -Version $version
     $readme = Get-Content -LiteralPath "$root/README.md" -Raw -Encoding UTF8
     if ($readme -notmatch '(?ms)^## 第一次开房\s.*?(?=^## 配置与维护\s)') { throw '找不到 README 中的使用说明。' }
     $guide = $Matches[0].Trim() -replace '(?m)^## ', ''
-    $intro = "同频 SquadCast $version Windows x64 桌面版`n请完整解压，双击「同频.exe」。请保留同目录下的 app 文件夹。`n`n"
+    $intro = "同频 SquadCast $version Windows x64 桌面版`n从桌面快捷方式打开同频，队友也可以访问 https://evenstar-tools.github.io/squadcast/ 输入房间号。`n`n"
     Set-Content -LiteralPath "$package/使用说明.txt" -Encoding utf8BOM -Value (($intro + $guide) -replace '\r?\n', "`r`n")
 
     $archive = Join-Path $stage 'portable.zip'

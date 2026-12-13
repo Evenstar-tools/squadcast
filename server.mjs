@@ -7,9 +7,11 @@ import { createInterface } from 'node:readline'
 import { WebSocket, WebSocketServer } from 'ws'
 import { openTunnel } from './tunnel.mjs'
 import { bridgeGuest } from './guest.mjs'
+import { roomIdentity, resetIdentity } from './room-id.mjs'
 
 const port = Number(process.env.PORT || 4173)
 const desktop = process.argv.includes('--desktop')
+const numbers = process.env.SQUADCAST_NUMBERS === '1' || (desktop && process.env.SQUADCAST_NUMBERS !== '0')
 let origin
 const publicUrl = process.env.PUBLIC_URL ? new URL(process.env.PUBLIC_URL) : null
 if (publicUrl && publicUrl.protocol !== 'https:') throw new Error('PUBLIC_URL 需要 https://')
@@ -28,10 +30,14 @@ const assets = new Map(Object.entries({
   '/rtc.js': 'text/javascript', '/quality.js': 'text/javascript', '/icons.js': 'text/javascript',
   '/voice.js': 'text/javascript', '/preferences.js': 'text/javascript', '/shortcuts.js': 'text/javascript',
   '/invitation.js': 'text/javascript',
+  '/numbers.js': 'text/javascript', '/verify-room.js': 'text/javascript',
   '/camp.svg': 'image/svg+xml', '/mark.svg': 'image/svg+xml',
 }).map(([path, type]) => [path, {
   type, data: readFileSync(new URL('public' + (path === '/' ? '/index.html' : path), import.meta.url))
 }]))
+assets.set('/peerjs.min.js', {
+  type: 'text/javascript', data: readFileSync(new URL('node_modules/peerjs/dist/peerjs.min.js', import.meta.url))
+})
 let tunnel, guestOrigin = publicUrl?.origin
 const ws = new WebSocketServer({ noServer: true, maxPayload: 65536, perMessageDeflate: false })
 
@@ -42,7 +48,7 @@ function endpoint(local) {
     res.writeHead(200, {
       'Content-Type': asset.type + '; charset=utf-8',
       'Cache-Control': 'no-store',
-      'Content-Security-Policy': "default-src 'self'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'",
+      'Content-Security-Policy': "default-src 'self'; connect-src 'self' wss://0.peerjs.com https://0.peerjs.com; frame-ancestors 'none'; base-uri 'none'; form-action 'none'",
       'Referrer-Policy': 'no-referrer', 'X-Content-Type-Options': 'nosniff',
       'Permissions-Policy': 'camera=(), microphone=(self), display-capture=(self)',
     })
@@ -51,12 +57,13 @@ function endpoint(local) {
   server.on('upgrade', (req, socket, head) => {
     const allowed = local ? origin : guestOrigin
     const outbound = local && req.url === '/guest'
-    if (!allowed || (!outbound && req.url !== '/room') || req.headers.origin !== allowed ||
+    const numbered = numbers && local && req.url === '/number'
+    if (!allowed || (!numbered && !outbound && req.url !== '/room') || req.headers.origin !== allowed ||
         (local && req.headers.host !== new URL(origin).host) || ws.clients.size >= 64) {
       socket.destroy()
       return
     }
-    ws.handleUpgrade(req, socket, head, outbound ? bridgeGuest : client => accept(client, local))
+    ws.handleUpgrade(req, socket, head, outbound ? bridgeGuest : client => accept(client, local && !numbered, numbered))
   })
   server.on('error', err => {
     if (desktop && local && !origin && err.code === 'EADDRINUSE' && err.port) {
@@ -295,7 +302,7 @@ function label(text, limit) {
   const clean = text.replace(/[\p{Cc}\p{Zl}\p{Zp}]/gu, ' ').trim()
   return Array.from(clean).slice(0, limit).join('')
 }
-function accept(client, local) {
+function accept(client, local, numbered) {
   client.alive = true
   client.on('pong', () => { client.alive = true })
   client.on('error', () => client.terminate())
@@ -311,6 +318,15 @@ function accept(client, local) {
     try { msg = JSON.parse(buf) } catch { return client.close(4000) }
     if (!msg || typeof msg.type !== 'string') return client.close(4000)
     if (!me) {
+      // 由本机房主窗口中转的远端访客。房间号只用于发现，仍需通过原有锁房、席位与重连校验。
+      if (numbered && !room) {
+        room = rooms.get(msg.key)
+        if (!room?.identity || msg.type !== 'prove' || msg.code !== room.identity.code) return client.close(4001)
+        try {
+          client.send(JSON.stringify({ type: 'proof', proof: room.identity.prove(msg.nonce) }))
+        } catch { client.close(4000) }
+        return
+      }
       const name = label(msg.name, 16)
       if (msg.type !== 'join' || !name) return client.close(4000)
       const resumed = msg.resume != null && msg.resume !== ''
@@ -318,7 +334,14 @@ function accept(client, local) {
         if (rooms.size >= 8) return client.close(4003)
         room = { key: secret(), owner: secret(), name: label(msg.roomName, 24) || '游戏小队',
           members: new Map(), locked: false, sharer: null, publicOrigin: publicUrl?.origin || null }
+        if (numbers) {
+          if ([...rooms.values()].some(r => r.name === room.name)) return client.close(4004)
+          try { room.identity = roomIdentity(room.name) }
+          catch { return client.close(4007) }
+        }
         rooms.set(room.key, room)
+      } else if (numbered) {
+        if (!rooms.has(room.key) || msg.key !== room.identity.code) return client.close(4001)
       } else {
         room = rooms.get(msg.key)
         if (!room || (!local && !room.publicOrigin)) return client.close(resumed ? 4005 : 4001)
@@ -352,7 +375,8 @@ function accept(client, local) {
       if (watchModes.has(msg.watch)) me.watch = msg.watch
       clearTimeout(deadline)
       send(me, {
-        type: 'ready', id: me.id, key: room.key, owner: host ? room.owner : undefined, resume: me.resume,
+        type: 'ready', id: me.id, key: numbered ? room.identity.code : room.key,
+        code: host ? room.identity?.code : undefined, owner: host ? room.owner : undefined, resume: me.resume,
         roomName: room.name, resumed, iceServers, maxMembers, globalPTT: host && hasTalkKey, native: host && hasTalkKey
       })
       roster(room)
@@ -401,6 +425,14 @@ function accept(client, local) {
         break
       case 'publish':
         if (me.host) void publish(room, me)
+        break
+      case 'resetCode':
+        if (!me.host || !room.identity) break
+        if (room.members.size !== 1) return send(me, { type: 'notice', text: '请等其他成员离开后再更换房间号。' })
+        try {
+          room.identity = resetIdentity(room.name)
+          send(me, { type: 'newCode', code: room.identity.code })
+        } catch { send(me, { type: 'notice', text: '更换失败，原房间号仍可使用。' }) }
         break
       case 'leave':
         leave(room, me)

@@ -7,18 +7,21 @@
   <title>同频 · SquadCast</title>
   <link rel="icon" href="mark.svg">
   <link rel="stylesheet" href="style.css">
+  <script src="peerjs.min.js" defer></script>
   <script type="module" src="client.js"></script>
 </head>
 <body>
   <header>
     <div class="logo"><img src="mark.svg" alt="" width="36" height="36">同频 <span>SquadCast</span></div>
     <strong id="roomTitle" hidden></strong>
+    <button id="roomCode" title="复制房间号" hidden><span></span><i data-icon="copy"></i></button>
     <div id="lobbyTools">
       <button id="recent" class="square" title="最近的房间" aria-label="最近的房间" hidden><i data-icon="history"></i></button>
       <button id="profileButton" class="quiet" title="修改昵称和房间名"><i data-icon="user"></i><span></span><i data-icon="edit"></i></button>
       <button id="how" class="square" title="使用帮助" aria-label="使用帮助"><i data-icon="help"></i></button>
     </div>
     <div id="roomActions" hidden>
+      <span id="ping" title="与队友之间最高的网络往返时间" hidden></span>
       <span id="status" role="status"></span>
       <button id="settings" class="square" title="房间设置" aria-label="房间设置"><i data-icon="settings"></i></button>
     </div>
@@ -28,9 +31,9 @@
       <h1 id="title">一起开黑</h1>
       <p id="subtitle">实时语音，分享游戏画面。</p>
       <div id="linkField" hidden>
-        <input id="joinLink" aria-label="邀请链接" placeholder="粘贴邀请链接" autocomplete="off" spellcheck="false" maxlength="400">
+        <input id="joinLink" aria-label="房间号或邀请链接" placeholder="12 位房间号或邀请链接" autocomplete="off" spellcheck="false" maxlength="400">
       </div>
-      <label class="check" id="rememberField" hidden><input type="checkbox" id="rememberInvite">在此设备保存邀请 24 小时</label>
+      <label class="check" id="rememberField" hidden><input type="checkbox" id="rememberInvite"><span id="rememberLabel">在此设备保存邀请 24 小时</span></label>
       <button type="submit" id="enter" class="primary"><i data-icon="plus"></i><span>创建房间</span></button>
       <button type="button" id="join"><i data-icon="link"></i>加入房间</button>
       <p id="privacy"><i data-icon="mic"></i><span id="micHint">进房默认开麦，按 M 或点麦克风按钮关麦</span></p>
@@ -111,7 +114,7 @@
   <dialog id="recentBox" aria-label="最近的房间">
     <button class="square close" aria-label="关闭"><i data-icon="close"></i></button>
     <h2>最近的房间</h2>
-    <p class="fine">重新开房会生成新邀请。加入已有房间需要原邀请仍然有效，进房默认开麦。</p>
+    <p class="fine">原房主打开房间后，保存的房间号就可以再次使用。进房默认开麦。</p>
     <div id="roomList"></div>
     <button id="clearRooms" class="quiet">清空本机房间记录</button>
   </dialog>
@@ -195,14 +198,19 @@
     <section id="roomPage" hidden>
       <button id="lock" hidden><i data-icon="unlock"></i><span>锁定房间</span></button>
       <p id="lockHint" class="fine"></p>
+      <div id="numberTools" hidden>
+        <p class="fine">同一台电脑用同一房间名开房，号码保持不变。换号后原号码和对应链接失效。</p>
+        <button id="resetCode" class="quiet">更换房间号</button>
+        <button id="legacy" class="quiet">生成备用临时链接</button>
+      </div>
       <button id="localCopy" class="quiet" hidden>复制本机测试链接</button>
     </section>
   </dialog>
   <dialog id="help">
     <button class="square close" aria-label="关闭"><i data-icon="close"></i></button>
     <h2>和队友一起玩</h2>
-    <h3>开房</h3><p>点「创建房间」即可通话。点右上角昵称可以改名。点「邀请队友」，把复制好的链接发给朋友。</p>
-    <h3>加入</h3><p>在客户端点「加入房间」粘贴邀请，或直接在浏览器中打开链接。首次进房请允许麦克风权限。</p>
+    <h3>开房</h3><p>点「创建房间」，把顶部的房间号告诉队友。下次用同一房间名开房，号码不变。也可以点「邀请队友」复制链接。</p>
+    <h3>加入</h3><p>输入房间号，或直接打开邀请链接。房主需保持在线。首次进房请允许麦克风权限。</p>
     <h3>共享和语音</h3><p>点「共享屏幕」选游戏窗口。想分享游戏声，请勾选共享音频（如有）。在右上角设置里可以调语音、改键、换画质和锁房。</p>
     <p class="fine">只向信任的队友分享链接，直连会让彼此知道网络地址。房主退出后房间关闭。</p>
   </dialog>
