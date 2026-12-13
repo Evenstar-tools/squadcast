@@ -1,0 +1,117 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#0c121c">
+  <title>同频 · SquadCast</title>
+  <link rel="icon" href="mark.svg">
+  <link rel="stylesheet" href="style.css">
+  <script type="module" src="client.js"></script>
+</head>
+<body>
+  <header>
+    <div class="logo"><img src="mark.svg" alt="" width="36" height="36">同频 <span>SquadCast</span></div>
+    <button class="quiet" id="how"><i data-icon="help"></i>使用帮助</button>
+    <div id="roomActions" hidden>
+      <span id="status" role="status"></span>
+      <button id="lock" class="square" title="锁定房间" hidden><i data-icon="unlock"></i></button>
+      <button class="primary small" id="invite"><i data-icon="invite"></i>邀请队友</button>
+    </div>
+  </header>
+  <main id="lobby">
+    <form id="entry">
+      <h1 id="title">开个房间</h1>
+      <p id="subtitle">共享游戏画面，和队友实时语音。</p>
+      <label for="nickname">你的昵称</label>
+      <div class="field">
+        <i data-icon="user"></i>
+        <input id="nickname" required maxlength="16" placeholder="输入昵称" autocomplete="nickname" spellcheck="false">
+        <button type="button" id="shuffle" title="换个昵称" class="square"><i data-icon="shuffle"></i></button>
+      </div>
+      <button type="submit" id="enter" class="primary"><span>创建房间</span><i data-icon="arrow"></i></button>
+      <p id="privacy"><i data-icon="mic"></i>进房默认开麦，按 M 或点麦克风按钮关麦</p>
+      <p id="error" role="alert" hidden></p>
+      <a id="home" href="/" hidden>返回创建房间</a>
+    </form>
+    <footer><span><i data-icon="people"></i>2–6 人小队</span><span><i data-icon="screen"></i>最高 1080p · 60 帧</span><span><i data-icon="audio"></i>独立语音</span></footer>
+  </main>
+  <main id="room" hidden>
+    <section id="stage">
+      <div id="empty">
+        <div id="emptyIcon"><i data-icon="screen"></i></div>
+        <h2 id="emptyTitle">准备好开播了吗？</h2>
+        <p id="emptyHint">共享游戏窗口，或只和队友语音聊天</p>
+      </div>
+      <video id="screen" playsinline muted autoplay hidden></video>
+      <div id="liveBar" hidden><span class="live">直播中</span><strong id="streamer"></strong><span id="info"></span></div>
+      <div id="watch" hidden>
+        <label id="gameControl"><i data-icon="volume"></i>游戏声音<input type="range" id="gameVol" min="0" max="100" value="70"></label>
+        <span id="noSound">未共享声音</span>
+        <button id="pip" class="square" title="画中画"><i data-icon="pip"></i></button>
+        <button id="full" class="square" title="全屏 (F)"><i data-icon="expand"></i></button>
+      </div>
+      <button id="listen" class="primary small" hidden>点此播放声音</button>
+    </section>
+    <aside>
+      <div class="asideTitle"><i data-icon="people"></i>小队成员<span id="count"></span></div>
+      <div id="members"></div>
+      <p id="networkHint" hidden>媒体连接失败。点成员旁的重连按钮重试。若仍失败，请换网络或配置 TURN 中继。</p>
+      <div id="solo" hidden>
+        <p>队友还没到？</p>
+        <button id="inviteAgain" class="quiet"><i data-icon="link"></i>获取邀请链接</button>
+      </div>
+    </aside>
+    <div id="controls">
+      <button id="mic" title="打开麦克风 (M)"><i data-icon="micOff"></i><span>开麦</span></button>
+      <button id="deafen" title="关闭收听 (D)"><i data-icon="headphones"></i><span>静听</span></button>
+      <button class="primary" id="share"><i data-icon="share"></i><span>共享屏幕</span></button>
+      <button id="settings" title="音视频设置"><i data-icon="settings"></i><span>设置</span></button>
+      <button id="leave" title="离开房间"><i data-icon="leave"></i><span>离开</span></button>
+    </div>
+  </main>
+  <dialog id="inviteBox">
+    <button class="square close" aria-label="关闭"><i data-icon="close"></i></button>
+    <h2>邀请队友</h2>
+    <p id="inviteHint"></p>
+    <div id="online" hidden>
+      <button class="primary" id="publish">生成异地链接</button>
+      <p class="fine">通过 Cloudflare 临时隧道开放访客页面。语音和画面优先直连，受网络限制时可能需要 TURN 中继。</p>
+      <p id="tunnelError" role="alert" hidden></p>
+    </div>
+    <div id="urlRow" hidden>
+      <input id="address" aria-label="邀请链接" readonly>
+      <button id="copy" class="primary"><i data-icon="copy"></i>复制链接</button>
+    </div>
+    <button id="localCopy" class="quiet" hidden>仅复制本机测试链接</button>
+  </dialog>
+  <dialog id="settingsBox">
+    <button class="square close" aria-label="关闭"><i data-icon="close"></i></button>
+    <h2>音视频设置</h2>
+    <label for="quality">共享画质</label>
+    <select id="quality">
+      <option value="smooth">流畅 · 720p / 30 帧</option>
+      <option value="game" selected>游戏 · 720p / 60 帧</option>
+      <option value="hd">高清 · 1080p / 60 帧</option>
+    </select>
+    <p id="bandwidth" class="fine"></p>
+    <label for="device">输入设备</label>
+    <select id="device"><option value="">系统默认麦克风</option></select>
+    <label class="check"><input type="checkbox" id="chime" checked>进房提示音</label>
+    <label class="check"><input type="checkbox" id="ptt"><span id="pttLabel">按住 V 说话</span></label>
+    <p class="fine" id="pttHelp">需要开启麦克风，且此页面在前台。</p>
+    <hr>
+    <p class="fine" id="hotkeyHelp" hidden></p>
+    <p class="fine">本页按 M 开关麦，D 静音收听，F 全屏</p>
+  </dialog>
+  <dialog id="help">
+    <button class="square close" aria-label="关闭"><i data-icon="close"></i></button>
+    <h2>和队友一起玩</h2>
+    <h3>1　邀请队友</h3><p>创建房间后点「邀请队友」，生成异地链接发给好友。对方打开链接就能加入。人齐后可锁房。</p>
+    <h3>2　选游戏画面</h3><p>用桌面版 Chrome 或 Edge 选择游戏窗口。想分享游戏声，在浏览器选框勾选共享音频（如有）。共享整个系统声音可能让队友听到回声。</p>
+    <h3>3　语音与观战</h3><p>进房时会响一声叮咚，允许使用麦克风后默认持续开麦。点麦克风按钮或按 M 关麦。每次一人共享，其他人可以调音量、全屏或画中画观看。</p>
+    <p class="fine">仅向信任的人发送链接。直连会向队友暴露网络地址。开房期间请保持启动窗口和房主页面运行。</p>
+  </dialog>
+  <div id="toast" role="status" hidden></div>
+</body>
+</html>
