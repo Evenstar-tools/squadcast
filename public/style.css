@@ -73,7 +73,26 @@ video { position:absolute; width:100%; height:100%; object-fit:contain }
 #stage:fullscreen { border-radius:0 }
 #listen { position:absolute; z-index:3; top:14%; box-shadow:0 2px 16px #0006 }
 aside { background:var(--panel); border:1px solid #202b39; overflow:auto; display:flex; flex-direction:column }
-.asideTitle { font-size:16px; font-weight:600; padding:20px; border-bottom:1px solid var(--line) }
+.asideTitle { font-size:16px; font-weight:600; padding:10px 10px 10px 18px; border-bottom:1px solid var(--line) }
+#network { color:var(--lime) }
+#network.warn { color:#ffce96 }
+#watchChoice,#viewers { display:flex; align-items:center; justify-content:space-between; gap:6px; padding:12px 16px; border-bottom:1px solid var(--line); color:var(--dim); font-size:14px }
+#watchChoice label { margin:0; font-size:14px; white-space:nowrap }
+#watchMode { width:auto; min-width:0; min-height:36px; padding:0 6px; font-size:14px; color:var(--ink); border-radius:9px }
+#viewers { color:var(--lime); line-height:1.55 }
+#networkBox { width:min(520px,94vw) }
+#networkStats { font-variant-numeric:tabular-nums }
+#networkStats section { padding:14px 0; border-top:1px solid var(--line) }
+#networkStats h3 { display:flex; gap:8px; align-items:center; justify-content:space-between; margin:0 0 8px; overflow-wrap:anywhere }
+#networkStats small { white-space:nowrap; font-size:14px; font-weight:500; color:var(--lime) }
+#networkStats p { font-size:14px; color:#c4cfdf; line-height:1.8 }
+#networkStats .warn { color:#ffce96 }
+@media (min-width:761px) and (max-height:840px) {
+  #members:has(.member:nth-child(6)) .member { padding-block:clamp(2px, calc(8vh - 56px), 10px) }
+  #networkStats section { padding:8px 0 }
+  #networkStats h3 { margin-bottom:4px }
+  #networkStats p { line-height:1.65 }
+}
 #count { margin-left:auto; color:var(--dim); font-size:14px; font-weight:400 }
 #members { padding:8px 14px }
 .member { padding:13px 3px; gap:12px }
@@ -150,7 +169,9 @@ hr { margin:20px 0 16px; border:0; border-top:1px solid #354152 }
   #emptyIcon { padding:9px; margin-bottom:10px }
   #emptyIcon svg { width:23px; height:23px }
   #empty p { font-size:14px; margin-top:5px }
-  .asideTitle { padding:12px 16px; font-size:15px }
+  .asideTitle { padding:4px 10px 4px 16px; font-size:15px }
+  #watchChoice,#viewers { padding:7px 16px }
+  #networkBox { padding:22px 18px }
   #solo { padding:10px; margin:0 auto; display:flex; gap:2px; align-items:center }
   .member { padding:9px 6px }
   .member input { width:70% }

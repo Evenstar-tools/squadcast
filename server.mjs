@@ -8,7 +8,7 @@ import { WebSocket, WebSocketServer } from 'ws'
 import { openTunnel } from './tunnel.mjs'
 
 const port = Number(process.env.PORT || 4173)
-const origin = 'http://127.0.0.1:' + port
+let origin
 const publicUrl = process.env.PUBLIC_URL ? new URL(process.env.PUBLIC_URL) : null
 if (publicUrl && publicUrl.protocol !== 'https:') throw new Error('PUBLIC_URL 需要 https://')
 const iceServers = JSON.parse(process.env.ICE_SERVERS || JSON.stringify([
@@ -16,12 +16,15 @@ const iceServers = JSON.parse(process.env.ICE_SERVERS || JSON.stringify([
 ]))
 const rooms = new Map()
 const maxMembers = 6
+const resumeWindow = 30_000
+const watchModes = new Set(['auto', 'low', 'smooth', 'hd', 'voice'])
 const talkKey = fileURLToPath(new URL('bin/TalkKey.exe', import.meta.url))
-const hasTalkKey = process.platform === 'win32' && existsSync(talkKey)
+const hasTalkKey = !process.argv.includes('--no-hotkeys') && process.platform === 'win32' && existsSync(talkKey)
 const secret = () => randomBytes(24).toString('base64url')
 const assets = new Map(Object.entries({
   '/': 'text/html', '/style.css': 'text/css', '/client.js': 'text/javascript',
-  '/rtc.js': 'text/javascript', '/icons.js': 'text/javascript', '/camp.svg': 'image/svg+xml', '/mark.svg': 'image/svg+xml',
+  '/rtc.js': 'text/javascript', '/quality.js': 'text/javascript', '/icons.js': 'text/javascript',
+  '/camp.svg': 'image/svg+xml', '/mark.svg': 'image/svg+xml',
 }).map(([path, type]) => [path, {
   type, data: readFileSync(new URL('public' + (path === '/' ? '/index.html' : path), import.meta.url))
 }]))
@@ -58,7 +61,9 @@ function endpoint(local) {
 }
 const guests = endpoint(false)
 guests.listen(Number(process.env.GUEST_PORT || 0), '127.0.0.1', () => {
-  endpoint(true).listen(port, '127.0.0.1', () => {
+  const host = endpoint(true)
+  host.listen(port, '127.0.0.1', () => {
+    origin = 'http://127.0.0.1:' + host.address().port
     console.log('同频 SquadCast  ' + origin + '\n保持此窗口运行。结束时按 Ctrl+C。')
     if (process.argv.includes('--open') && process.platform === 'win32') {
       const opener = spawn('rundll32.exe', ['url.dll,FileProtocolHandler', origin], { windowsHide: true, stdio: 'ignore' })
@@ -70,6 +75,7 @@ guests.listen(Number(process.env.GUEST_PORT || 0), '127.0.0.1', () => {
 
 function send(member, packet) {
   const client = member.client
+  if (!client) return
   if (client.bufferedAmount > 1024 * 1024) return client.terminate()
   if (client.readyState === WebSocket.OPEN) client.send(JSON.stringify(packet))
 }
@@ -79,7 +85,9 @@ function broadcast(room, packet) {
 function roster(room) {
   broadcast(room, {
     type: 'roster', locked: room.locked, sharer: room.sharer, publicOrigin: room.publicOrigin,
-    members: [...room.members.values()].map(({ id, name, host, mic, sound }) => ({ id, name, host, mic, sound }))
+    members: [...room.members.values()].map(({ id, name, host, mic, sound, watch, client }) => ({
+      id, name, host, mic, sound, watch, offline: !client
+    }))
   })
 }
 function disposeTunnel() {
@@ -118,15 +126,43 @@ async function publish(room, member) {
     disposeTunnel()
   }
 }
-function destroy(room) {
-  clearTimeout(room.timeout)
-  rooms.delete(room.key)
-  for (const m of room.members.values()) m.client.close(4001, 'ended')
-  room.members.clear()
-  disposeTunnel()
+function detach(member) {
+  const client = member.client
+  member.client = null
+  member.shortcut?.kill()
+  member.shortcut = null
+  member.shortcutState = null
+  armKey(member, false)
+  return client
+}
+function remove(room, member, code) {
+  clearTimeout(member.expiry)
+  room.members.delete(member.id)
+  if (room.sharer === member.id) room.sharer = null
+  detach(member)?.close(code)
+}
+function leave(room, member) {
+  if (member.host) {
+    rooms.delete(room.key)
+    for (const m of room.members.values()) remove(room, m, 4001)
+    disposeTunnel()
+  } else {
+    remove(room, member, 1000)
+    roster(room)
+  }
+}
+function disconnected(room, member) {
+  // 只保留成员状态。浏览器有可能仍在直连传输，断开信令不撤销分享权。
+  detach(member)
+  member.expiry = setTimeout(() => leave(room, member), resumeWindow)
+  roster(room)
 }
 // 仅房主本机注册全局开关麦，访客的信令不能触发它。
 function registerMicShortcut(me) {
+  if (me.shortcut) {
+    if (me.shortcutState) send(me, { type: 'hotkey', state: me.shortcutState })
+    return
+  }
   const helper = spawn(talkKey, [String(process.pid), '--toggle'], {
     windowsHide: true, stdio: ['ignore', 'pipe', 'ignore']
   })
@@ -134,12 +170,15 @@ function registerMicShortcut(me) {
   function lost() {
     if (me.shortcut !== helper) return
     me.shortcut = null
+    me.shortcutState = null
     send(me, { type: 'hotkey', state: 'unavailable' })
   }
   helper.on('error', lost)
   helper.on('exit', lost)
   createInterface({ input: helper.stdout }).on('line', state => {
-    if (me.shortcut === helper && ['ready', 'ready-k', 'toggle'].includes(state)) send(me, { type: 'hotkey', state })
+    if (me.shortcut !== helper || !['ready', 'ready-k', 'toggle'].includes(state)) return
+    if (state !== 'toggle') me.shortcutState = state
+    send(me, { type: 'hotkey', state })
   })
 }
 function armKey(me, on) {
@@ -165,7 +204,7 @@ function accept(client, local) {
   client.alive = true
   client.on('pong', () => { client.alive = true })
   client.on('error', () => client.terminate())
-  let room, me, left = false, last = Date.now(), budget = 200
+  let room, me, last = Date.now(), budget = 200
   const deadline = setTimeout(() => client.close(4000), 8000)
   client.on('message', (buf, binary) => {
     if (client.readyState !== WebSocket.OPEN) return
@@ -178,38 +217,54 @@ function accept(client, local) {
     if (!msg || typeof msg.type !== 'string') return client.close(4000)
     if (!me) {
       if (msg.type !== 'join' || typeof msg.name !== 'string' || !msg.name.trim()) return client.close(4000)
-      if (!msg.key && local) {
+      const resumed = msg.resume != null && msg.resume !== ''
+      if (!msg.key && local && !resumed) {
         if (rooms.size >= 8) return client.close(4003)
         room = { key: secret(), owner: secret(), members: new Map(), locked: false, sharer: null, publicOrigin: publicUrl?.origin || null }
         rooms.set(room.key, room)
       } else {
         room = rooms.get(msg.key)
-        if (!room || (!local && !room.publicOrigin)) return client.close(4001)
+        if (!room || (!local && !room.publicOrigin)) return client.close(resumed ? 4005 : 4001)
       }
       const host = local && (!msg.key || msg.owner === room.owner)
-      if (host) {
-        clearTimeout(room.timeout)
-        for (const m of room.members.values()) {
-          if (m.host) {
-            room.members.delete(m.id)
-            if (room.sharer === m.id) room.sharer = null
-            m.client.close(4004)
-          }
-        }
+      if (resumed) {
+        const prior = [...room.members.values()].find(m => m.resume === msg.resume)
+        if (!prior || prior.host !== host) return client.close(4005)
+        // 旧套接字的超时可能晚于新连接，接管后忽略旧消息及其 close 事件。
+        clearTimeout(prior.expiry)
+        prior.expiry = null
+        const stale = prior.client
+        me = prior
+        me.client = client
+        armKey(me, false)
+        stale?.close(4004)
       } else {
-        if (room.locked) return client.close(4002)
-        if ([...room.members.values()].filter(m => !m.host).length >= maxMembers - 1) return client.close(4003)
+        if (host) {
+          for (const m of room.members.values()) {
+            if (m.host) remove(room, m, 4004)
+          }
+        } else {
+          if (room.locked) return client.close(4002)
+          if (room.members.size >= maxMembers) return client.close(4003)
+        }
+        me = {
+          client, id: secret().slice(0, 12), name: Array.from(msg.name.trim()).slice(0, 16).join(''),
+          host, mic: false, sound: false, watch: 'auto', resume: secret()
+        }
+        room.members.set(me.id, me)
       }
-      me = { client, id: secret().slice(0, 12), name: Array.from(msg.name.trim()).slice(0, 16).join(''), host, mic: false, sound: false }
+      if (watchModes.has(msg.watch)) me.watch = msg.watch
       clearTimeout(deadline)
-      room.members.set(me.id, me)
-      send(me, { type: 'ready', id: me.id, key: room.key, owner: host ? room.owner : undefined, iceServers, maxMembers, globalPTT: host && hasTalkKey })
+      send(me, {
+        type: 'ready', id: me.id, key: room.key, owner: host ? room.owner : undefined, resume: me.resume,
+        resumed, iceServers, maxMembers, globalPTT: host && hasTalkKey
+      })
       roster(room)
-      if (!msg.reconnecting) broadcast(room, { type: 'joined' })
+      if (!resumed) broadcast(room, { type: 'joined' })
       if (host && hasTalkKey) registerMicShortcut(me)
       return
     }
-    if (!room.members.has(me.id)) return
+    if (me.client !== client) return
     switch (msg.type) {
       case 'signal': {
         const to = room.members.get(msg.to)
@@ -222,6 +277,12 @@ function accept(client, local) {
       case 'mic':
         me.mic = msg.on === true
         roster(room)
+        break
+      case 'watch':
+        if (watchModes.has(msg.mode) && msg.mode !== me.watch) {
+          me.watch = msg.mode
+          roster(room)
+        }
         break
       case 'share':
         if (msg.on && room.sharer && room.sharer !== me.id) {
@@ -240,20 +301,13 @@ function accept(client, local) {
         if (me.host) void publish(room, me)
         break
       case 'leave':
-        left = true
-        client.close(1000)
+        leave(room, me)
         break
     }
   })
   client.on('close', () => {
     clearTimeout(deadline)
-    me?.shortcut?.kill()
-    if (me) armKey(me, false)
-    if (!me || !room.members.delete(me.id)) return
-    if (me.host && left) return destroy(room)
-    if (me.host) room.timeout = setTimeout(() => destroy(room), 30000)
-    if (room.sharer === me.id) room.sharer = null
-    roster(room)
+    if (me?.client === client) disconnected(room, me)
   })
 }
 setInterval(() => {

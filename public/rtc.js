@@ -6,6 +6,8 @@ export class Link {
     this.caller = caller
     this.queue = Promise.resolve()
     this.pendingIce = []
+    this.attempts = 0
+    this.resetQuality()
     this.streams = {}
     this.audio = {}
     this.slots = ['voice', 'video', 'game']
@@ -14,6 +16,8 @@ export class Link {
     pc.ontrack = e => {
       const key = this.slots[pc.getTransceivers().indexOf(e.transceiver)]
       if (!key) return
+      if (this.streams[key]?.getTracks()[0] === e.track) return
+      this.detach(key)
       if (key === 'voice') this.voiceReceiver = e.receiver
       if ('jitterBufferTarget' in e.receiver) {
         try { e.receiver.jitterBufferTarget = key === 'video' ? 0 : 20 } catch {}
@@ -32,11 +36,10 @@ export class Link {
       options.refresh()
     }
     pc.onconnectionstatechange = () => {
-      clearTimeout(this.retry)
-      if (pc.connectionState === 'connected') this.attempts = 0
-      if (['failed', 'disconnected'].includes(pc.connectionState) && caller && (this.attempts || 0) < 3) {
-        this.retry = setTimeout(() => this.work(() => this.offer(true)), 2500)
-      }
+      if (pc.connectionState === 'connected') {
+        this.attempts = 0
+        if (pc.signalingState === 'stable') clearTimeout(this.retry)
+      } else if (['failed', 'disconnected'].includes(pc.connectionState)) this.retryLater(2500)
       options.refresh()
     }
     if (caller) {
@@ -59,66 +62,116 @@ export class Link {
   send(payload) {
     if (!this.closed) this.options.signal(this.id, payload)
   }
+  retryLater(delay) {
+    clearTimeout(this.retry)
+    if (!this.caller || this.closed || this.attempts >= 3) return
+    this.retry = setTimeout(() => {
+      if (this.pc.connectionState !== 'connected' || this.pc.signalingState !== 'stable') {
+        this.work(() => this.offer(true))
+      }
+    }, delay)
+  }
   async offer(restart) {
-    if (this.pc.signalingState !== 'stable') return
-    if (restart) this.attempts = (this.attempts || 0) + 1
-    await this.updateTracks()
-    const sdp = await this.pc.createOffer({ iceRestart: restart })
-    await this.pc.setLocalDescription(sdp)
-    this.send({ sdp })
+    if (restart) this.attempts++
+    // 信令可能在发出 offer 后中断。优先补发带已收集候选的原 offer。
+    if (this.pc.signalingState === 'stable') {
+      await this.updateTracks()
+      const sdp = await this.pc.createOffer({ iceRestart: restart })
+      await this.pc.setLocalDescription(sdp)
+    }
+    if (this.pc.signalingState === 'have-local-offer') this.send({ sdp: this.pc.localDescription })
+    this.retryLater(8000)
   }
   receive(payload) {
-    this.work(async () => {
+    if (payload?.retry && this.caller) return this.reconnect()
+    return this.work(async () => {
       const pc = this.pc
       if (payload?.ice) {
-        if (!pc.remoteDescription) this.pendingIce.push(payload.ice)
-        else await pc.addIceCandidate(payload.ice)
+        if (!pc.remoteDescription || pc.signalingState === 'have-local-offer') {
+          if (this.pendingIce.length < 64) this.pendingIce.push(payload.ice)
+        } else await pc.addIceCandidate(payload.ice)
       } else if (payload?.sdp?.type === (this.caller ? 'answer' : 'offer')) {
+        if (this.caller && pc.signalingState !== 'have-local-offer') return
         await pc.setRemoteDescription(payload.sdp)
         if (!this.caller) {
           for (const slot of pc.getTransceivers()) slot.direction = 'sendrecv'
           await this.updateTracks()
           const sdp = await pc.createAnswer()
           await pc.setLocalDescription(sdp)
-          this.send({ sdp })
+          this.send({ sdp: pc.localDescription })
         }
-        for (const ice of this.pendingIce.splice(0)) await pc.addIceCandidate(ice)
+        // 重连前的过期 ICE 不应阻塞余下候选和码率设置。
+        for (const ice of this.pendingIce.splice(0)) await pc.addIceCandidate(ice).catch(() => {})
+        if (pc.connectionState === 'connected') clearTimeout(this.retry)
+        else this.retryLater(8000)
+        this.applied = null
         await this.tune()
-      } else if (payload?.retry && this.caller) {
-        await this.offer(true)
       }
     })
   }
   reconnect() {
-    if (this.caller) this.work(() => this.offer(true))
-    else this.send({ retry: true })
+    if (!this.caller) return this.send({ retry: true })
+    if (this.restarting) return this.restarting
+    clearTimeout(this.retry)
+    this.attempts = 0
+    this.restarting = this.work(() => this.offer(true)).finally(() => { this.restarting = null })
+    return this.restarting
   }
   async updateTracks() {
     const tracks = this.options.tracks()
     await Promise.all(this.pc.getTransceivers().map(({ sender }, index) => {
       const track = tracks[this.slots[index]] || null
-      if (sender.track !== track) return sender.replaceTrack(track)
+      if (sender.track === track) return
+      if (this.slots[index] === 'video') this.resetQuality()
+      return sender.replaceTrack(track)
     }))
   }
   sync() {
-    return this.work(async () => {
-      await this.tune()
+    // 连续人数、档位和静音变化只排一个任务，执行中有新变化时再读一次。
+    if (this.syncing) return this.syncing
+    this.syncing = this.work(async () => {
+      this.syncing = null
       await this.updateTracks()
+      await this.tune()
     })
+    return this.syncing
+  }
+  resetQuality() {
+    this.level = this.bad = this.good = 0
+    this.applied = this.capKbps = this.previous = this.sourceSize = null
   }
   async tune() {
     if (this.pc.signalingState !== 'stable' || !this.pc.remoteDescription) return
     const video = this.pc.getTransceivers()[1]?.sender
-    if (!video || !this.options.tracks().video) return
-    const params = video.getParameters()
-    if (!params.encodings?.length) return
-    const quality = this.options.quality()
-    params.encodings[0].maxBitrate = quality.bitrate
-    params.degradationPreference = 'maintain-resolution'
-    try { await video.setParameters(params) } catch {
-      delete params.degradationPreference
-      // 不支持码率限制的浏览器仍需正常挂载媒体轨道。
-      await video.setParameters(params).catch(() => {})
+    if (!video?.track) return
+    const { width, height, bitrate, fps } = this.options.quality()
+    const source = video.track.getSettings()
+    this.sourceSize = [source.width, source.height]
+    const factor = 0.75 ** this.level
+    const maxBitrate = Math.round(bitrate * factor)
+    const scale = Math.max(1, (source.width || 0) / width, (source.height || 0) / height)
+    const scaleResolutionDownBy = scale / Math.sqrt(factor)
+    // Chromium 在带宽估计冷启动时直接保帧可能卡在 180p，确认持续拥堵后再切换。
+    const preference = this.level ? 'maintain-framerate' : 'maintain-resolution'
+    const key = [maxBitrate, fps, scaleResolutionDownBy, preference].join('/')
+    if (this.applied === key) return
+    this.capKbps = null
+    // 每次重试都要重新取浏览器签发的参数。旧浏览器至少尝试限制码率。
+    for (const mode of ['preferred', 'scale', 'bitrate']) {
+      const params = video.getParameters()
+      if (!params.encodings?.length) return
+      const encoding = params.encodings[0]
+      encoding.maxBitrate = maxBitrate
+      if (mode !== 'bitrate') Object.assign(encoding, { maxFramerate: fps, scaleResolutionDownBy })
+      if (mode === 'preferred') params.degradationPreference = preference
+      try {
+        await video.setParameters(params)
+        this.capKbps = Math.round(maxBitrate / 1000)
+        this.applied = key
+        return
+      } catch {
+        if (this.closed) return
+      }
     }
   }
   speaking() {
@@ -126,38 +179,112 @@ export class Link {
     const source = this.voiceReceiver?.getSynchronizationSources?.()[0]
     return !!source && performance.now() - source.timestamp < 350 && source.audioLevel > 0.012
   }
-  async stats() {
+  stats() {
+    if (this.closed) return Promise.resolve({})
+    this.reading ??= this.collect().finally(() => { this.reading = null })
+    return this.reading
+  }
+  async collect() {
+    const sender = this.pc.getTransceivers()[1]?.sender
+    const track = sender?.track
     const report = await this.pc.getStats()
+    if (this.closed || sender?.track !== track) return {}
     const result = {}
+    const previous = this.previous
+    this.previous = new Map()
+    let available, outgoingLoss, sending = false
     for (const s of report.values()) {
       if (s.type === 'transport' && s.selectedCandidatePairId) {
         const pair = report.get(s.selectedCandidatePairId)
         if (pair?.currentRoundTripTime != null) result.rtt = Math.round(pair.currentRoundTripTime * 1000)
         result.relay = [pair?.localCandidateId, pair?.remoteCandidateId].some(id => report.get(id)?.candidateType === 'relay')
+        available = pair?.availableOutgoingBitrate
       }
-      if (s.type === 'inbound-rtp' && s.kind === 'video') result.fps = s.framesPerSecond
+      const sendingVideo = s.type === 'outbound-rtp' && s.kind === 'video' && !!track
+      if (!sendingVideo && s.type !== 'inbound-rtp' && s.type !== 'remote-inbound-rtp') continue
+      const prev = previous?.get(s.id)
+      this.previous.set(s.id, s)
+      if (prev && s.timestamp <= prev.timestamp) continue
+      const delta = key => s[key] - prev?.[key]
+      if (s.type === 'remote-inbound-rtp') {
+        if (s.kind === 'video' && !track) continue
+        if (s.fractionLost >= 0) {
+          const loss = s.fractionLost <= 1 ? s.fractionLost * 100 : s.fractionLost * 100 / 256
+          if (s.kind === 'video') outgoingLoss = loss
+          result.loss = Math.max(result.loss || 0, Math.round(loss * 10) / 10)
+        }
+        if (s.jitter != null) result.jitter = Math.max(result.jitter || 0, Math.round(s.jitter * 1000))
+        continue
+      }
+      if (s.type === 'inbound-rtp') {
+        const received = delta('packetsReceived')
+        const lost = Math.max(0, delta('packetsLost'))
+        if (received >= 0 && received + lost > 0) {
+          result.loss = Math.max(result.loss || 0, Math.round(lost * 1000 / (received + lost)) / 10)
+        }
+        if (s.jitter != null && received !== 0) result.jitter = Math.max(result.jitter || 0, Math.round(s.jitter * 1000))
+        if (s.kind !== 'video') continue
+      }
+      const bytes = delta(sendingVideo ? 'bytesSent' : 'bytesReceived')
+      if (bytes >= 0) result[sendingVideo ? 'sendKbps' : 'recvKbps'] = Math.round(8 * bytes / delta('timestamp'))
+      const frames = delta(sendingVideo ? 'framesEncoded' : 'framesDecoded')
+      const elapsed = delta(sendingVideo ? 'totalEncodeTime' : 'totalDecodeTime')
+      if (frames > 0 && elapsed >= 0) {
+        result[sendingVideo ? 'encodeMs' : 'decodeMs'] = Math.round(elapsed * 10000 / frames) / 10
+      }
+      if (sendingVideo) {
+        sending = bytes > 0
+        result.sendFps = s.framesPerSecond
+        result.reason = s.qualityLimitationReason
+      } else result.fps = s.framesPerSecond
+    }
+    if (track && this.capKbps != null) {
+      // 切换窗口大小时采集尺寸可能变化，按新尺寸重算每位观众的缩放比例。
+      const { width, height } = track.getSettings()
+      let adjust = width !== this.sourceSize[0] || height !== this.sourceSize[1]
+      // 按各条链路独立调节。连续两次受限才降档，连续四次健康才回升。
+      if (sending) {
+        const congested = outgoingLoss >= 5 || result.reason === 'cpu' ||
+          (result.reason === 'bandwidth' && (available == null || available < this.capKbps * 850))
+        this.bad = congested ? this.bad + 1 : 0
+        this.good = !congested && !(outgoingLoss > 2) ? this.good + 1 : 0
+        if ((this.bad >= 2 && this.level < 3) || (this.good >= 4 && this.level > 0)) {
+          this.level += congested ? 1 : -1
+          this.bad = this.good = 0
+          adjust = true
+        }
+      }
+      if (adjust) await this.sync()
+      result.capKbps = this.capKbps
     }
     return result
   }
-  close() {
-    this.closed = true
-    clearTimeout(this.retry)
-    this.pc.onconnectionstatechange = this.pc.onicecandidate = this.pc.ontrack = null
-    for (const stream of Object.values(this.streams)) {
+  detach(key) {
+    const el = this.audio[key]
+    if (el) {
+      el.pause()
+      el.srcObject = null
+      el.remove()
+      delete this.audio[key]
+    }
+    const stream = this.streams[key]
+    if (stream) {
       for (const track of stream.getTracks()) {
         track.onunmute = null
         track.stop()
         stream.removeTrack(track)
       }
+      delete this.streams[key]
     }
+  }
+  close() {
+    this.closed = true
+    clearTimeout(this.retry)
+    this.pc.onconnectionstatechange = this.pc.onicecandidate = this.pc.ontrack = null
+    for (const key of this.slots) this.detach(key)
     this.pc.close()
     this.voiceReceiver = null
-    for (const el of Object.values(this.audio)) {
-      el.pause()
-      el.srcObject = null
-      el.remove()
-    }
-    this.audio = {}
-    this.streams = {}
+    this.pendingIce.length = 0
+    this.resetQuality()
   }
 }

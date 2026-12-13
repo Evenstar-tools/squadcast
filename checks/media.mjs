@@ -29,6 +29,19 @@ function installDisplay() {
       window.peerRefs.push(new WeakRef(this))
     }
   }
+  // 不关闭网页和媒体链路，仅断开信令。只保留断线前后比对需要的字段。
+  const Socket = window.WebSocket
+  window.WebSocket = class extends Socket {
+    constructor(...args) {
+      super(...args)
+      window.signalRef = new WeakRef(this)
+      this.addEventListener('message', e => {
+        const message = JSON.parse(e.data)
+        if (message.type === 'ready') window.session = { id: message.id, resumed: message.resumed }
+        if (message.type === 'roster') window.lockedRoom = message.locked
+      })
+    }
+  }
   // 记录浏览器实际排程的两个主音，检查进房只响一次。
   window.bells = []
   const start = OscillatorNode.prototype.start
@@ -36,6 +49,7 @@ function installDisplay() {
     if (this.frequency.value < 1000) window.bells.push(this.frequency.value)
     return start.apply(this, args)
   }
+  window.captures = 0
   navigator.mediaDevices.getDisplayMedia = async () => {
     const canvas = document.createElement('canvas')
     canvas.width = 1280
@@ -43,9 +57,24 @@ function installDisplay() {
     const ctx = canvas.getContext('2d')
     const stream = canvas.captureStream(30)
     const track = stream.getVideoTracks()[0]
+    // 第二次共享才附加游戏音轨，不让游戏声干扰第一轮麦克风静音检查。
+    let tone
+    if (++window.captures === 2) {
+      const audio = window.testContext ??= new AudioContext()
+      const output = audio.createMediaStreamDestination()
+      tone = audio.createOscillator()
+      tone.frequency.value = 1400
+      tone.connect(output)
+      tone.start()
+      stream.addTrack(output.stream.getAudioTracks()[0])
+    }
     let frame = 0
     const timer = setInterval(() => {
-      if (track.readyState === 'ended') return clearInterval(timer)
+      if (track.readyState === 'ended') {
+        tone?.stop()
+        tone?.disconnect()
+        return clearInterval(timer)
+      }
       ctx.fillStyle = frame++ % 12 < 6 ? 'red' : 'blue'
       ctx.fillRect(0, 0, canvas.width, canvas.height)
     }, 40)
@@ -69,6 +98,27 @@ async function members(count, ...pages) {
   await Promise.all(pages.map(page => page.waitForFunction(
     n => document.querySelectorAll('.member').length === n, count,
   )))
+}
+
+async function resume(page) {
+  const id = await page.evaluate(() => {
+    window.signalRef.deref().close()
+    const id = window.session.id
+    window.session = null
+    return id
+  })
+  await page.waitForFunction(id => window.session?.resumed && window.session.id === id, id)
+}
+
+async function viewers(host, count) {
+  // 发送端也必须摘掉该观众的视频和游戏声，单纯隐藏播放器仍会消耗上行带宽。
+  await host.waitForFunction(expected => {
+    const peers = window.peerRefs.map(ref => ref.deref()).filter(pc => pc?.connectionState === 'connected')
+    const tracks = peers.map(pc => pc.getSenders().map(s => s.track).filter(t => t?.readyState === 'live'))
+    return peers.length === 2 &&
+      tracks.filter(ts => ts.some(t => t.kind === 'video')).length === expected &&
+      tracks.every(ts => ts.filter(t => t.kind === 'audio').length === (ts.some(t => t.kind === 'video') ? 2 : 1))
+  }, count)
 }
 
 async function video(page) {
@@ -140,7 +190,8 @@ try {
   await members(3, host, guest, late)
   await Promise.all([video(guest), video(late), voice(late, true)])
   await late.locator('#mic.active').waitFor()
-  for (const [page, count] of [[host, 3], [guest, 2], [late, 1]]) {
+  const chimes = [[host, 3], [guest, 2], [late, 1]]
+  for (const [page, count] of chimes) {
     assert.deepEqual(await page.evaluate(() => window.bells), Array(count).fill([880, 659.25]).flat())
   }
   console.log('自己入房及队友加入提示音通过')
@@ -153,6 +204,42 @@ try {
   })))
   await host.locator('#share').click()
   await Promise.all([video(guest), video(late)])
+  await viewers(host, 2)
+  await guest.locator('#network').click()
+  await guest.locator('#networkBox').waitFor()
+  await guest.waitForFunction(() => /\d\s*(ms|[km]bps|毫秒)/i.test(document.querySelector('#networkStats').innerText))
+  await guest.keyboard.press('Escape')
+  await guest.locator('#mic').click()
+  await late.locator('#mic').click()
+  await late.locator('#watchMode').selectOption('voice')
+  await viewers(host, 1)
+  await Promise.all([video(guest), voice(late, true)])
+  // 两位队友已关麦，房主关麦后只有观看者能听到游戏声。
+  await host.locator('#mic').click()
+  await voice(late, false)
+  await voice(guest, true)
+  await host.locator('#mic').click()
+  await voice(late, true)
+  await late.locator('#watchMode').selectOption('auto')
+  await viewers(host, 2)
+  await video(late)
+  console.log('网络诊断、仅语音停发画面和游戏声、恢复观看通过')
+
+  await host.locator('#lock').click()
+  await guest.waitForFunction(() => window.lockedRoom)
+  await resume(guest)
+  await members(3, host, guest, late)
+  assert.equal(await guest.locator('#mic.active').count(), 0, '重连后自动开麦')
+  await Promise.all([voice(host, false), voice(guest, true), video(guest)])
+  await resume(host)
+  await members(3, host, guest, late)
+  await Promise.all([video(guest), video(late), viewers(host, 2)])
+  assert.equal(await host.evaluate(() => window.captures), 2, '房主重连后重复选屏')
+  for (const [page, count] of chimes) {
+    assert.equal(await page.evaluate(() => window.bells.length), count * 2, '自动重连重复响铃')
+  }
+  console.log('锁房保留身份和关麦状态、信令恢复无需重选屏通过')
+
   await late.locator('#leave').click()
   await members(2, host, guest)
   await video(guest)

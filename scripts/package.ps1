@@ -60,7 +60,7 @@ try {
     if ($LASTEXITCODE -ne 0) { throw 'TalkKey 编译失败。' }
     Copy-Item -LiteralPath "$root/server.mjs", "$root/tunnel.mjs", "$root/TalkKey.cs" -Destination $package
     $null = New-Item -ItemType Directory -Path "$package/public", "$package/node_modules"
-    foreach ($file in 'index.html', 'camp.svg', 'mark.svg', 'style.css', 'client.js', 'icons.js', 'rtc.js') {
+    foreach ($file in 'index.html', 'camp.svg', 'mark.svg', 'style.css', 'client.js', 'icons.js', 'rtc.js', 'quality.js') {
         Copy-Item -LiteralPath "$root/public/$file" -Destination "$package/public"
     }
     Copy-Item -LiteralPath $ws -Destination "$package/node_modules/ws" -Recurse
