@@ -24,6 +24,7 @@ const paths = {
   leave:'M10 4H5a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h5 M10 12h11 M16 7l5 5-5 5',
   close:'m6 6 12 12 M18 6 6 18',
   retry:'M20 4v6h-6 M20 10a8 8 0 1 0 0 5',
+  network:'M4 20v-3 M9 20v-7 M14 20V9 M19 20V4',
 }
 export function icon(el, name) {
   if (el.dataset.icon === name && el.firstChild) return

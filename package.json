@@ -1,6 +1,6 @@
 {
   "name": "squadcast-room",
-  "version": "0.1.2",
+  "version": "0.2.0",
   "description": "游戏小队的 WebRTC 屏幕共享和语音房",
   "repository": "github:Evenstar-tools/squadcast",
   "private": true,
@@ -8,7 +8,7 @@
   "engines": { "node": ">=22" },
   "scripts": {
     "start": "node server.mjs",
-    "test": "node --test checks/tunnel.test.mjs && node checks/run.mjs",
+    "test": "node --test checks/*.test.mjs && node checks/run.mjs",
     "check:media": "node checks/media.mjs"
   },
   "dependencies": {

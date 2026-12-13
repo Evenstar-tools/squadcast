@@ -54,7 +54,20 @@
       <button id="listen" class="primary small" hidden>点此播放声音</button>
     </section>
     <aside>
-      <div class="asideTitle"><i data-icon="people"></i>小队成员<span id="count"></span></div>
+      <div class="asideTitle"><i data-icon="people"></i>小队成员<span id="count"></span>
+        <button id="network" class="square" title="网络诊断" aria-label="网络诊断"><i data-icon="network"></i></button>
+      </div>
+      <div id="watchChoice">
+        <label for="watchMode">观看模式</label>
+        <select id="watchMode">
+          <option value="auto">自动</option>
+          <option value="low">省流 · 360p</option>
+          <option value="smooth">流畅 · 720p</option>
+          <option value="hd">高清优先</option>
+          <option value="voice">仅语音</option>
+        </select>
+      </div>
+      <div id="viewers" hidden></div>
       <div id="members"></div>
       <p id="networkHint" hidden>媒体连接失败。点成员旁的重连按钮重试。若仍失败，请换网络或配置 TURN 中继。</p>
       <div id="solo" hidden>
@@ -85,6 +98,12 @@
     </div>
     <button id="localCopy" class="quiet" hidden>仅复制本机测试链接</button>
   </dialog>
+  <dialog id="networkBox" aria-labelledby="networkTitle">
+    <button class="square close" aria-label="关闭"><i data-icon="close"></i></button>
+    <h2 id="networkTitle">网络诊断</h2>
+    <div id="networkStats"></div>
+    <p class="fine">往返时间仅反映网络延迟。码率为实测视频流量，编解码耗时为每帧均值。缺少数据时显示「—」。</p>
+  </dialog>
   <dialog id="settingsBox">
     <button class="square close" aria-label="关闭"><i data-icon="close"></i></button>
     <h2>音视频设置</h2>
@@ -93,6 +112,14 @@
       <option value="smooth">流畅 · 720p / 30 帧</option>
       <option value="game" selected>游戏 · 720p / 60 帧</option>
       <option value="hd">高清 · 1080p / 60 帧</option>
+    </select>
+    <label for="budget">视频总上传上限</label>
+    <select id="budget">
+      <option value="4">4 Mbps</option>
+      <option value="8">8 Mbps</option>
+      <option value="12" selected>12 Mbps（推荐）</option>
+      <option value="20">20 Mbps</option>
+      <option value="40">40 Mbps</option>
     </select>
     <p id="bandwidth" class="fine"></p>
     <label for="device">输入设备</label>
@@ -109,7 +136,7 @@
     <h2>和队友一起玩</h2>
     <h3>1　邀请队友</h3><p>创建房间后点「邀请队友」，生成异地链接发给好友。对方打开链接就能加入。人齐后可锁房。</p>
     <h3>2　选游戏画面</h3><p>用桌面版 Chrome 或 Edge 选择游戏窗口。想分享游戏声，在浏览器选框勾选共享音频（如有）。共享整个系统声音可能让队友听到回声。</p>
-    <h3>3　语音与观战</h3><p>进房时会响一声叮咚，允许使用麦克风后默认持续开麦。点麦克风按钮或按 M 关麦。每次一人共享，其他人可以调音量、全屏或画中画观看。</p>
+    <h3>3　语音与观战</h3><p>进房默认开麦，按 M 关麦。选择「仅语音」可停收画面和游戏声，随时切回。点成员列表旁的信号图标查看网络诊断。</p>
     <p class="fine">仅向信任的人发送链接。直连会向队友暴露网络地址。开房期间请保持启动窗口和房主页面运行。</p>
   </dialog>
   <div id="toast" role="status" hidden></div>

@@ -1,18 +1,16 @@
 import { Link } from './rtc.js'
 import { icon } from './icons.js'
+import { profiles, allocate } from './quality.js'
 
 const $ = id => document.getElementById(id)
-const profiles = {
-  smooth: { width: 1280, height: 720, fps: 30, bitrate: 2200000 },
-  game: { width: 1280, height: 720, fps: 60, bitrate: 4200000 },
-  hd: { width: 1920, height: 1080, fps: 60, bitrate: 8000000 },
-}
+let plan = new Map()
 const links = new Map(), rows = new Map()
 const local = location.hostname === '127.0.0.1'
 let key = location.hash.slice(1)
 let socket, self, members = [], sharer, owner, iceServers, limit, locked, publicOrigin
 let mic, micStream, display, pendingDisplay, deaf = false, pttDown = false, context
 let reconnect, attempts = 0, online = false, publishing = false
+let resume, expires, restoring = false
 let micRequest = 0, openingMic = false, shortcut = ''
 let toastTimer, hideTimer
 let globalPTT = false
@@ -24,7 +22,10 @@ $('shuffle').onclick = () => { $('nickname').value = genNick() }
 $('how').onclick = () => $('help').showModal()
 $('chime').checked = localStorage.getItem('chime') !== 'off'
 $('chime').onchange = () => localStorage.setItem('chime', $('chime').checked ? 'on' : 'off')
-$('quality').value = Object.hasOwn(profiles, localStorage.getItem('quality')) ? localStorage.getItem('quality') : 'game'
+for (const id of ['quality', 'budget']) {
+  const saved = localStorage.getItem(id)
+  if ([...$(id).options].some(o => o.value === saved)) $(id).value = saved
+}
 for (const dialog of document.querySelectorAll('dialog')) {
   dialog.querySelector('.close').onclick = () => dialog.close()
   dialog.addEventListener('click', e => {
@@ -72,7 +73,7 @@ function lobby(error = '') {
 }
 lobby()
 function send(type, fields = {}) {
-  if (socket?.readyState === WebSocket.OPEN) socket.send(JSON.stringify({ type, ...fields }))
+  if ((type === 'join' || online) && socket?.readyState === WebSocket.OPEN) socket.send(JSON.stringify({ type, ...fields }))
 }
 $('entry').onsubmit = e => {
   e.preventDefault()
@@ -91,13 +92,19 @@ function connect(name) {
   const reconnecting = !!self
   const ws = socket = new WebSocket(location.origin.replace(/^http/, 'ws') + '/room')
   const deadline = setTimeout(() => ws.close(), 12000)
-  ws.onopen = () => send('join', { key, name, reconnecting, owner: sessionStorage.getItem('owner-' + key) })
+  ws.onopen = () => {
+    if (ws === socket) send('join', { key, name, resume, watch: $('watchMode').value, owner: sessionStorage.getItem('owner-' + key) })
+  }
   ws.onmessage = e => {
     if (socket !== ws) return
     const msg = JSON.parse(e.data)
     switch (msg.type) {
       case 'ready':
         clearTimeout(deadline)
+        clearTimeout(expires)
+        expires = null
+        resume = msg.resume
+        restoring = msg.resumed
         online = true
         publishing = false
         attempts = 0
@@ -118,7 +125,7 @@ function connect(name) {
         $('room').hidden = $('roomActions').hidden = false
         $('lobby').hidden = $('how').hidden = true
         if (!reconnecting) setMic(true)
-        else if (mic?.enabled) send('mic', { on: true })
+        else send('mic', { on: !!mic?.enabled })
         break
       case 'joined': playJoinChime(); break
       case 'hotkey':
@@ -132,17 +139,24 @@ function connect(name) {
         refresh()
         break
       case 'roster':
+        const prior = members
         members = msg.members
         publicOrigin = msg.publicOrigin
         if (publicOrigin) publishing = false
         locked = msg.locked
         sharer = msg.sharer
+        if (restoring) {
+          if (sharer === self && !display && !pendingDisplay) send('share', { on: false })
+          if (sharer === self && display) send('share', { on: true, sound: display.getAudioTracks().some(t => t.readyState === 'live') })
+          if (sharer !== self && (display || pendingDisplay)) stopDisplay(false)
+        }
         if (sharer === self && pendingDisplay) {
           display = pendingDisplay
           pendingDisplay = null
           sync()
         }
-        reconcile()
+        reconcile(prior)
+        restoring = false
         refresh()
         break
       case 'key': if (globalPTT) push(msg.down); break
@@ -174,18 +188,17 @@ function connect(name) {
     push(false)
     const errors = {
       4000: '请求异常，请重新加入。', 4001: '房间已关闭或邀请已失效。',
-      4002: '房间已锁定，请房主解锁后再试。', 4003: '房间已满。', 4004: '房主已在其他页面进入。'
+      4002: '房间已锁定，请房主解锁后再试。', 4003: '房间已满。', 4004: '房主已在其他页面进入。',
+      4005: '重连资格已过期，请重新加入房间。'
     }
-    if (errors[e.code] || !self || ++attempts > 6) {
+    if (errors[e.code] || !self) {
       finish(errors[e.code] || '暂时连不上房间，请检查网络和启动窗口。')
       return
     }
-    stopDisplay(false)
-    removeLinks()
-    members = []
-    sharer = null
+    // 信令短断与媒体断开分开处理。原采集和直连有明确的最长保留时间。
+    expires ??= setTimeout(() => finish('重连超时，已停止共享和语音。请重新加入。'), 30000)
     refresh()
-    reconnect = setTimeout(() => connect(name), Math.min(4000, 600 * attempts))
+    reconnect = setTimeout(() => connect(name), Math.min(4000, 600 * ++attempts))
   }
 }
 function removeLinks() {
@@ -201,6 +214,11 @@ function finish(error) {
   shortcut = ''
   $('device').disabled = false
   clearTimeout(reconnect)
+  clearTimeout(expires)
+  clearTimeout(hideTimer)
+  clearTimeout(toastTimer)
+  resume = expires = null
+  restoring = false
   if (!error) send('leave')
   online = false
   socket?.close()
@@ -219,6 +237,9 @@ function finish(error) {
     history.replaceState(null, '', '/')
   }
   self = owner = publicOrigin = sharer = null
+  plan.clear()
+  $('networkStats').replaceChildren()
+  $('watchMode').value = 'auto'
   deaf = pttDown = publishing = false
   members = []
   attempts = 0
@@ -229,13 +250,19 @@ function finish(error) {
 }
 $('leave').onclick = () => finish()
 window.addEventListener('pagehide', () => {
+  if (self && !owner) send('leave')
   if (socket) finish('已断开连接，请重新加入。')
 })
-function tracks() {
+function tracks(id) {
+  if (id && !plan.has(id)) return { voice: mic, video: null, game: null }
   return { voice: mic, video: display?.getVideoTracks()[0], game: display?.getAudioTracks()[0] }
 }
 function sync() { for (const link of links.values()) link.sync() }
-function reconcile() {
+function updatePlan() {
+  plan = allocate(quality(), members.filter(m => m.id !== self && (!m.offline || links.has(m.id))), Number($('budget').value) * 1e6)
+}
+function reconcile(prior) {
+  updatePlan()
   for (const [id, row] of rows) {
     if (members.some(m => m.id === id)) continue
     clearMeter(row)
@@ -247,13 +274,18 @@ function reconcile() {
   const index = members.findIndex(m => m.id === self)
   members.forEach((m, i) => {
     if (!rows.has(m.id)) addRow(m)
-    if (m.id !== self && !links.has(m.id)) {
+    if (m.id !== self && !m.offline && !links.has(m.id)) {
       links.set(m.id, new Link(m.id, i > index, {
-        iceServers, tracks, quality, refresh,
+        iceServers, tracks: () => tracks(m.id), quality: () => plan.get(m.id) || quality(), refresh,
         signal: (to, payload) => send('signal', { to, payload }),
       }))
+    } else if (m.id !== self && !m.offline && (restoring || prior.find(p => p.id === m.id)?.offline)) {
+      const link = links.get(m.id)
+      if (link.pc.connectionState !== 'connected' || link.pc.signalingState !== 'stable') link.reconnect()
     }
   })
+  if (restoring || (display && (prior.length !== members.length || members.some((m, i) =>
+    m.id !== prior[i]?.id || m.watch !== prior[i]?.watch || m.offline !== prior[i]?.offline)))) sync()
 }
 function addRow(m) {
   const el = document.createElement('div')
@@ -315,14 +347,16 @@ function memberState() {
     const mine = m.id === self
     const state = link?.pc.connectionState
     const broken = ['failed', 'disconnected'].includes(state)
-    failed ||= broken
+    failed ||= broken && !m.offline && online
     const details = []
     if (m.host) details.push('房主')
     if (m.id === sharer) details.push('正在共享')
-    if (mine) details.push(mic?.enabled ? '麦克风已开' : openingMic ? '等待麦克风授权' : mic && $('ptt').checked ? '按住 ' + talkKey() + ' 说话' : '已关麦')
+    if (mine) details.push(mic?.enabled ? '已开麦' : openingMic ? '等待麦克风授权' : mic && $('ptt').checked ? '按住 ' + talkKey() + ' 说话' : '已关麦')
+    else if (m.offline) details.push('正在重连')
     else if (broken) details.push('连接中断')
     else if (state !== 'connected') details.push('连接中…')
     else {
+      if (m.watch === 'voice' && m.id !== sharer) details.push('仅语音')
       if (link.statsNow?.relay) details.push('中继')
       if (link.statsNow?.rtt != null) details.push(link.statsNow.rtt + ' ms')
       else if (!link.statsNow?.relay) details.push('已连接')
@@ -330,7 +364,7 @@ function memberState() {
     row.label.textContent = details.join(' · ')
     if (mine) row.el.querySelector('.micShortcut').textContent = shortcut ? shortcut + ' 开关麦' : '本页按 M 开关麦'
     row.label.title = '毫秒数为网络往返时间，不含画面采集和编解码'
-    row.retry.hidden = !broken
+    row.retry.hidden = !broken || m.offline || !online
     row.volume.hidden = mine || !m.mic
     const on = mine ? mic?.enabled : m.mic
     icon(row.icon, on ? 'mic' : 'micOff')
@@ -340,6 +374,7 @@ function memberState() {
     if (!on) row.el.classList.remove('speaking')
   }
   $('networkHint').hidden = !failed
+  $('network').classList.toggle('warn', failed || !online)
 }
 function playback() {
   $('listen').hidden = true
@@ -350,7 +385,7 @@ function playback() {
       const game = key === 'game'
       el.volume = Number((game ? $('gameVol') : rows.get(m.id).volume).value) / 100
       // 语音由发送端直接禁用轨道，避免等待房间状态同步而丢掉按键说话的开头。
-      el.muted = deaf || (game && (sharer !== m.id || !m.sound))
+      el.muted = deaf || (game && (sharer !== m.id || !m.sound || $('watchMode').value === 'voice'))
       if (!el.muted && el.paused) {
         el.play().catch(() => { if (el.isConnected && !el.muted) $('listen').hidden = false })
       }
@@ -370,10 +405,15 @@ function refresh() {
   if (!self) return
   const mine = sharer === self
   const streamer = members.find(m => m.id === sharer)
+  const voiceOnly = !mine && $('watchMode').value === 'voice'
   const remote = links.get(sharer)
   $('status').textContent = !online ? '重连中…' : locked ? '已锁房' : publicOrigin ? '已联网' : '仅本机'
   $('status').classList.toggle('warn', !online)
   $('lock').hidden = !owner
+  $('lock').disabled = !online
+  $('watchChoice').hidden = mine
+  $('watchMode').disabled = !online
+  $('viewers').hidden = !mine
   $('lock').title = locked ? '解锁房间' : '锁定房间'
   icon($('lock').firstElementChild, locked ? 'lock' : 'unlock')
   $('count').textContent = members.length + ' / ' + limit
@@ -388,8 +428,8 @@ function refresh() {
   $('deafen').classList.toggle('danger', deaf)
   button('share', mine ? 'stop' : 'share', mine ? '停止共享' : sharer ? '队友共享中' : '共享屏幕')
   $('share').classList.toggle('danger', mine)
-  $('share').disabled = !online || !!pendingDisplay || (!!sharer && !mine)
-  const stream = mine ? display : remote?.streams.video
+  $('share').disabled = (!online && !mine) || !!pendingDisplay || (!!sharer && !mine)
+  const stream = mine ? display : voiceOnly ? null : remote?.streams.video
   const video = $('screen')
   if (video.srcObject !== (stream || null)) {
     video.srcObject = stream || null
@@ -400,14 +440,17 @@ function refresh() {
   video.hidden = $('watch').hidden = $('liveBar').hidden = !playing
   $('stage').classList.toggle('playing', playing)
   $('empty').hidden = playing
-  $('emptyTitle').textContent = !online ? '正在重新连接…' : sharer ? '正在接收画面…' : '房间已就绪'
-  $('emptyHint').textContent = !online ? '恢复连接后请重新选择要共享的窗口' : sharer ? (streamer?.name || '队友') + ' 正在共享' : '共享游戏窗口，或只和队友语音聊天'
+  $('emptyTitle').textContent = !online ? '正在重新连接…' : voiceOnly ? '仅语音' : sharer ? '正在接收画面…' : '房间已就绪'
+  $('emptyHint').textContent = !online ? '正在尝试保留通话，30 秒内自动重连'
+    : voiceOnly ? (streamer ? streamer.name + ' 正在共享，切换观看模式即可观看' : '不接收画面和游戏声音，仍可和队友聊天')
+    : sharer ? (streamer?.name || '队友') + ' 正在共享' : '共享游戏窗口，或只和队友语音聊天'
   $('streamer').textContent = mine ? '你正在共享' : streamer?.name || ''
   $('gameControl').hidden = mine || !streamer?.sound
   $('noSound').hidden = !mine && !!streamer?.sound
   $('noSound').textContent = streamer?.sound ? '已共享声音' : '未共享声音'
   if (!stream && document.fullscreenElement) document.exitFullscreen().catch(() => {})
   memberState()
+  if ($('networkBox').open) diagnostics()
   playback()
   inviteState()
   bandwidth()
@@ -434,10 +477,63 @@ $('stage').onpointermove = () => {
   clearTimeout(hideTimer)
   hideTimer = setTimeout(() => { if (!$('screen').hidden) $('stage').classList.add('idle') }, 2500)
 }
+function diagnostics() {
+  const panel = $('networkStats')
+  panel.replaceChildren()
+  if (members.length < 2) panel.textContent = '队友加入后，这里会显示每条连接的实时数据。'
+  const metric = (n, unit) => Number.isFinite(n) ? n + ' ' + unit : '—'
+  for (const m of members) {
+    if (m.id === self) continue
+    const link = links.get(m.id)
+    const s = link?.statsNow || {}
+    const connected = link?.pc.connectionState === 'connected'
+    const item = document.createElement('section')
+    const title = document.createElement('h3')
+    const route = document.createElement('small')
+    title.textContent = m.name
+    route.textContent = m.offline || !online ? '信令重连中' : !connected ? '等待连接'
+      : s.relay == null ? '采样中' : (s.relay ? '中继' : '直连') + ' · ' + metric(s.rtt, 'ms')
+    title.append(route)
+    item.append(title)
+    function line(text, warning = false) {
+      const el = document.createElement('p')
+      if (warning) el.className = 'warn'
+      el.textContent = text
+      item.append(el)
+    }
+    if (!connected) {
+      line(m.offline ? '为队友保留席位中' : '若长时间未连接，请尝试重连或检查中继配置。', true)
+    } else {
+      line('丢包 ' + metric(s.loss, '%') + '　抖动 ' + metric(s.jitter, 'ms'))
+      const sending = sharer === self && plan.has(m.id)
+      if (sending) {
+        line('发送 ' + metric(s.sendKbps, 'kbps') + '　上限 ' + metric(s.capKbps, 'kbps'))
+        line('帧率 ' + metric(s.sendFps, 'fps') + '　编码 ' + metric(s.encodeMs, 'ms'))
+      } else if (sharer === m.id && $('watchMode').value !== 'voice') {
+        line('接收 ' + metric(s.recvKbps, 'kbps') + '　帧率 ' + metric(s.fps, 'fps') + '　解码 ' + metric(s.decodeMs, 'ms'))
+      } else line('当前仅传输语音')
+      if (sending && s.reason === 'cpu') line('编码受限，可降低共享画质。', true)
+      else if (s.loss >= 5 || (sending && s.reason === 'bandwidth')) line('网络受限，建议降低画质或减少其他上传。', true)
+      else if (s.decodeMs > 1000 / (s.fps || 30)) line('解码较慢，可切到流畅或省流。', true)
+    }
+    panel.append(item)
+  }
+}
+$('network').onclick = () => { diagnostics(); $('networkBox').showModal() }
+$('watchMode').onchange = () => {
+  send('watch', { mode: $('watchMode').value })
+  refresh()
+}
+let sampling = false
 setInterval(async () => {
+  if (!self || sampling) return
+  sampling = true
+  try {
+    await Promise.allSettled([...links.values()].map(async link => { link.statsNow = await link.stats() }))
+  } finally { sampling = false }
   if (!self) return
-  await Promise.allSettled([...links.values()].map(async link => { link.statsNow = await link.stats() }))
   memberState()
+  if ($('networkBox').open) diagnostics()
   const video = $('screen')
   if (video.hidden) return
   const fps = links.get(sharer)?.statsNow?.fps
@@ -478,9 +574,15 @@ $('copy').onclick = () => copy($('address').value)
 $('localCopy').onclick = () => copy(location.href)
 
 function bandwidth() {
-  const mbps = quality().bitrate / 1e6
-  const viewers = members.length - 1
-  $('bandwidth').textContent = '每位观众视频上限 ' + mbps + ' Mbps' + (viewers ? '，当前合计约 ' + (viewers * mbps).toFixed(1) + ' Mbps。' : '，网速不足时建议选择流畅。')
+  const max = [...plan.values()].reduce((sum, p) => sum + p.bitrate, 0) / 1e6
+  $('viewers').textContent = plan.size ? plan.size + ' 人观看 · 上限 ' + Number(max.toFixed(2)) + ' Mbps' : '暂无观众，未发送画面'
+  $('bandwidth').textContent = '共享时按观看人数分配，网络拥堵时单独降档。请为语音和游戏留出上行带宽。'
+}
+$('budget').onchange = () => {
+  localStorage.setItem('budget', $('budget').value)
+  updatePlan()
+  bandwidth()
+  if (display) sync()
 }
 function constraints() {
   const { width, height, fps } = quality()
@@ -496,6 +598,7 @@ function stopDisplay(announce = true) {
   release(pendingDisplay)
   release(display)
   display = pendingDisplay = null
+  if (!online && sharer === self) sharer = null
   if (announce) send('share', { on: false })
   sync()
   refresh()
@@ -528,6 +631,7 @@ $('share').onclick = async () => {
 }
 $('quality').onchange = async () => {
   localStorage.setItem('quality', $('quality').value)
+  updatePlan()
   bandwidth()
   if (display) {
     try { await tracks().video.applyConstraints(constraints()) }
@@ -566,7 +670,13 @@ async function setMic(on) {
       if (current !== micRequest) { release(stream); return }
       micStream = stream
       mic = stream.getAudioTracks()[0]
-      mic.onended = () => { if (mic === stream.getAudioTracks()[0]) setMic(false) }
+      mic.onended = () => {
+        if (mic !== stream.getAudioTracks()[0]) return
+        setMic(false)
+        $('device').value = ''
+        listDevices()
+        notice('麦克风已断开。请检查设备，按 M 使用默认麦克风。')
+      }
       listDevices()
     } else mic = micStream = null
     release(prev)
@@ -588,6 +698,7 @@ async function setMic(on) {
 }
 $('mic').onclick = () => setMic(!mic && !openingMic)
 $('device').onchange = () => { if (mic) setMic(true) }
+navigator.mediaDevices?.addEventListener('devicechange', () => { if (self) listDevices() })
 $('deafen').onclick = () => { deaf = !deaf; refresh() }
 $('ptt').onchange = () => {
   pttDown = false
