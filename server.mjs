@@ -24,6 +24,7 @@ const secret = () => randomBytes(24).toString('base64url')
 const assets = new Map(Object.entries({
   '/': 'text/html', '/style.css': 'text/css', '/client.js': 'text/javascript',
   '/rtc.js': 'text/javascript', '/quality.js': 'text/javascript', '/icons.js': 'text/javascript',
+  '/voice.js': 'text/javascript', '/preferences.js': 'text/javascript', '/shortcuts.js': 'text/javascript',
   '/camp.svg': 'image/svg+xml', '/mark.svg': 'image/svg+xml',
 }).map(([path, type]) => [path, {
   type, data: readFileSync(new URL('public' + (path === '/' ? '/index.html' : path), import.meta.url))
@@ -89,6 +90,9 @@ function roster(room) {
       id, name, host, mic, sound, watch, offline: !client
     }))
   })
+  for (const member of room.members.values()) {
+    if (member.overlay) updateOverlay(room, member)
+  }
 }
 function disposeTunnel() {
   if (tunnel && ![...rooms.values()].some(r => r.publicOrigin || r.opening)) {
@@ -129,10 +133,10 @@ async function publish(room, member) {
 function detach(member) {
   const client = member.client
   member.client = null
-  member.shortcut?.kill()
-  member.shortcut = null
-  member.shortcutState = null
-  armKey(member, false)
+  stopHelper(member, 'pendingShortcut')
+  stopHelper(member, 'shortcut')
+  stopHelper(member, 'helper')
+  stopHelper(member, 'overlay')
   return client
 }
 function remove(room, member, code) {
@@ -157,48 +161,124 @@ function disconnected(room, member) {
   member.expiry = setTimeout(() => leave(room, member), resumeWindow)
   roster(room)
 }
-// 仅房主本机注册全局开关麦，访客的信令不能触发它。
-function registerMicShortcut(me) {
-  if (me.shortcut) {
-    if (me.shortcutState) send(me, { type: 'hotkey', state: me.shortcutState })
-    return
-  }
-  const helper = spawn(talkKey, [String(process.pid), '--toggle'], {
-    windowsHide: true, stdio: ['ignore', 'pipe', 'ignore']
+// 所有原生能力只接受本机房主消息。只传固定模式和验证过的数字，不执行用户提供的命令。
+function launch(args, line, lost) {
+  const helper = spawn(talkKey, [String(process.pid), ...args.map(String)], {
+    windowsHide: true, stdio: [args[0] === '--overlay' ? 'pipe' : 'ignore', 'pipe', 'ignore']
   })
-  me.shortcut = helper
-  function lost() {
-    if (me.shortcut !== helper) return
-    me.shortcut = null
-    me.shortcutState = null
-    send(me, { type: 'hotkey', state: 'unavailable' })
-  }
   helper.on('error', lost)
   helper.on('exit', lost)
-  createInterface({ input: helper.stdout }).on('line', state => {
-    if (me.shortcut !== helper || !['ready', 'ready-k', 'toggle'].includes(state)) return
-    if (state !== 'toggle') me.shortcutState = state
-    send(me, { type: 'hotkey', state })
+  helper.stdin?.on('error', lost)
+  createInterface({ input: helper.stdout }).on('line', line).on('error', lost)
+  return helper
+}
+function stopHelper(me, slot) {
+  const child = me[slot]
+  me[slot] = null
+  if (slot === 'overlay') me.overlayInput = me.overlayFrame = null
+  child?.kill()
+}
+function validKey(vk) {
+  return Number.isInteger(vk) && ((vk >= 48 && vk <= 57) || (vk >= 65 && vk <= 90) || (vk >= 112 && vk <= 123))
+}
+function registerMicShortcut(me, request) {
+  const vk = request?.vk
+  const mods = vk === 0 ? 3 : request?.mods
+  function unavailable() {
+    send(me, { type: 'hotkey', state: 'unavailable', mods: Number.isInteger(mods) ? mods : 0,
+      vk: Number.isInteger(vk) ? vk : 0, active: me.shortcut ? me.binding : null })
+  }
+  if (vk !== 0 && (!validKey(vk) || !Number.isInteger(mods) || mods < 1 || mods > 7 || !(mods & 3))) {
+    return unavailable()
+  }
+  if (mods === 3 && vk === 72) return unavailable() // Ctrl + Alt + H 供悬浮窗显隐使用。
+  stopHelper(me, 'pendingShortcut')
+  if (me.shortcut && me.binding.mods === mods &&
+      (me.binding.vk === vk || (vk === 0 && (me.binding.vk === 77 || me.autoShortcut)))) {
+    me.autoShortcut = vk === 0
+    send(me, { type: 'hotkey', state: !vk && me.binding.vk === 75 ? 'ready-k' : 'ready', ...me.binding })
+    return
+  }
+  // 先让新助手确认注册成功，存在快捷键冲突时旧助手继续工作。
+  const child = me.pendingShortcut = launch(vk ? ['--toggle', mods, vk] : ['--toggle'], state => {
+    if (child === me.pendingShortcut && (state === 'ready' || state === 'ready-k')) {
+      me.pendingShortcut = null
+      stopHelper(me, 'shortcut')
+      me.shortcut = child
+      me.autoShortcut = vk === 0
+      me.binding = { mods, vk: vk || (state === 'ready-k' ? 75 : 77) }
+    } else if (child !== me.shortcut || state !== 'toggle') return
+    send(me, { type: 'hotkey', state, ...me.binding })
+  }, () => {
+    if (child === me.pendingShortcut) stopHelper(me, 'pendingShortcut')
+    else if (child === me.shortcut) stopHelper(me, 'shortcut')
+    else return
+    unavailable()
   })
 }
-function armKey(me, on) {
-  if (!on) {
-    me.helper?.kill()
-    me.helper = null
-    return
-  }
-  if (me.helper) return
-  const helper = me.helper = spawn(talkKey, [String(process.pid)], { windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'] })
-  function lost() {
-    if (helper !== me.helper) return
-    me.helper = null
+function armKey(me, on, vk = 163) {
+  if (on && me.helper && me.pttKey === vk) return
+  stopHelper(me, 'helper')
+  if (!on) return
+  if (!validKey(vk) && ![161, 163, 165].includes(vk)) return send(me, { type: 'keyLost' })
+  me.pttKey = vk
+  const child = me.helper = launch(['--ptt', vk], state => {
+    if (child === me.helper && (state === '0' || state === '1')) send(me, { type: 'key', down: state === '1' })
+  }, () => {
+    if (child !== me.helper) return
+    stopHelper(me, 'helper')
     send(me, { type: 'keyLost' })
-  }
-  helper.on('error', lost)
-  helper.on('exit', lost)
-  helper.stdout.on('data', chunk => {
-    if (helper === me.helper) send(me, { type: 'key', down: chunk.toString().trim().endsWith('1') })
   })
+}
+function updateOverlay(room, me) {
+  const input = me.overlay?.stdin
+  if (!input?.writable || input.writableNeedDrain) return
+  const { corner, opacity, rtt, speaking } = me.overlayInput
+  const members = [...room.members.values()]
+  const sharing = room.sharer === me.id
+  const state = {
+    corner, opacity, rtt, mic: me.mic, sharing,
+    viewers: sharing ? members.filter(m => m !== me && m.client && m.watch !== 'voice').length : 0,
+    members: members.map(m => ({
+      name: m.name, self: m === me, mic: m.mic, offline: !m.client,
+      speaking: !!m.client && m.mic && speaking.includes(m.id)
+    }))
+  }
+  const line = JSON.stringify(state)
+  if (me.overlayFrame !== line) {
+    me.overlayFrame = line
+    input.write(line + '\n')
+  }
+}
+function setOverlay(room, me, msg) {
+  const report = state => send(me, { type: 'overlayState', state })
+  if (msg.on !== true) {
+    stopHelper(me, 'overlay')
+    return report('off')
+  }
+  me.overlayInput = {
+    corner: ['tl', 'tr', 'bl', 'br'].includes(msg.corner) ? msg.corner : 'tr',
+    opacity: Number.isInteger(msg.opacity) ? Math.max(50, Math.min(100, msg.opacity)) : 88,
+    rtt: Number.isFinite(msg.rtt) && msg.rtt >= 0 ? Math.min(9999, Math.round(msg.rtt)) : null,
+    speaking: Array.isArray(msg.speaking) ? msg.speaking.slice(0, maxMembers).filter(id => room.members.has(id)) : []
+  }
+  if (!me.overlay) {
+    me.overlayFrame = null
+    const child = me.overlay = launch(['--overlay'], state => {
+      if (child === me.overlay && ['ready', 'hide-ready', 'hide-unavailable', 'hidden', 'visible'].includes(state)) report(state)
+    }, () => {
+      if (child !== me.overlay) return
+      stopHelper(me, 'overlay')
+      report('unavailable')
+    })
+    child.stdin.on('drain', () => { if (child === me.overlay) updateOverlay(room, me) })
+  }
+  updateOverlay(room, me)
+}
+function label(text, limit) {
+  if (typeof text !== 'string') return ''
+  const clean = text.replace(/[\p{Cc}\p{Zl}\p{Zp}]/gu, ' ').trim()
+  return Array.from(clean).slice(0, limit).join('')
 }
 function accept(client, local) {
   client.alive = true
@@ -216,11 +296,13 @@ function accept(client, local) {
     try { msg = JSON.parse(buf) } catch { return client.close(4000) }
     if (!msg || typeof msg.type !== 'string') return client.close(4000)
     if (!me) {
-      if (msg.type !== 'join' || typeof msg.name !== 'string' || !msg.name.trim()) return client.close(4000)
+      const name = label(msg.name, 16)
+      if (msg.type !== 'join' || !name) return client.close(4000)
       const resumed = msg.resume != null && msg.resume !== ''
       if (!msg.key && local && !resumed) {
         if (rooms.size >= 8) return client.close(4003)
-        room = { key: secret(), owner: secret(), members: new Map(), locked: false, sharer: null, publicOrigin: publicUrl?.origin || null }
+        room = { key: secret(), owner: secret(), name: label(msg.roomName, 24) || '游戏小队',
+          members: new Map(), locked: false, sharer: null, publicOrigin: publicUrl?.origin || null }
         rooms.set(room.key, room)
       } else {
         room = rooms.get(msg.key)
@@ -233,10 +315,9 @@ function accept(client, local) {
         // 旧套接字的超时可能晚于新连接，接管后忽略旧消息及其 close 事件。
         clearTimeout(prior.expiry)
         prior.expiry = null
-        const stale = prior.client
+        const stale = detach(prior)
         me = prior
         me.client = client
-        armKey(me, false)
         stale?.close(4004)
       } else {
         if (host) {
@@ -248,7 +329,7 @@ function accept(client, local) {
           if (room.members.size >= maxMembers) return client.close(4003)
         }
         me = {
-          client, id: secret().slice(0, 12), name: Array.from(msg.name.trim()).slice(0, 16).join(''),
+          client, id: secret().slice(0, 12), name,
           host, mic: false, sound: false, watch: 'auto', resume: secret()
         }
         room.members.set(me.id, me)
@@ -257,11 +338,11 @@ function accept(client, local) {
       clearTimeout(deadline)
       send(me, {
         type: 'ready', id: me.id, key: room.key, owner: host ? room.owner : undefined, resume: me.resume,
-        resumed, iceServers, maxMembers, globalPTT: host && hasTalkKey
+        roomName: room.name, resumed, iceServers, maxMembers, globalPTT: host && hasTalkKey, native: host && hasTalkKey
       })
       roster(room)
       if (!resumed) broadcast(room, { type: 'joined' })
-      if (host && hasTalkKey) registerMicShortcut(me)
+      if (host && hasTalkKey) registerMicShortcut(me, msg.hotkey ?? (me.autoShortcut ? null : me.binding) ?? { vk: 0 })
       return
     }
     if (me.client !== client) return
@@ -271,8 +352,14 @@ function accept(client, local) {
         if (to && to !== me) send(to, { type: 'signal', from: me.id, payload: msg.payload })
         break
       }
+      case 'hotkey':
+        if (me.host && hasTalkKey) registerMicShortcut(me, msg)
+        break
+      case 'overlay':
+        if (me.host && hasTalkKey) setOverlay(room, me, msg)
+        break
       case 'ptt':
-        if (me.host && hasTalkKey) armKey(me, msg.on === true)
+        if (me.host && hasTalkKey) armKey(me, msg.on === true, msg.vk)
         break
       case 'mic':
         me.mic = msg.on === true
@@ -316,7 +403,12 @@ setInterval(() => {
     else { c.alive = false; c.ping() }
   }
 }, 12000).unref()
-process.on('exit', () => tunnel?.close())
+process.on('exit', () => {
+  for (const room of rooms.values()) {
+    for (const member of room.members.values()) detach(member)
+  }
+  tunnel?.close()
+})
 process.on('SIGINT', () => process.exit(0))
 process.on('SIGTERM', () => process.exit(0))
 process.on('SIGHUP', () => process.exit(0))

@@ -1,6 +1,9 @@
 import { Link } from './rtc.js'
 import { icon } from './icons.js'
 import { profiles, allocate } from './quality.js'
+import { getRooms, forgetRoom, saveRoom, restoreControl, rememberControl } from './preferences.js'
+import { setupKeys, combination, vkOf } from './shortcuts.js'
+import { prepareVoice, createVoice, thresholdLevel } from './voice.js'
 
 const $ = id => document.getElementById(id)
 let plan = new Map()
@@ -13,8 +16,9 @@ let reconnect, attempts = 0, online = false, publishing = false
 let resume, expires, restoring = false
 let micRequest = 0, openingMic = false, shortcut = ''
 let toastTimer, hideTimer
-let globalPTT = false
-const talkKey = () => globalPTT ? '右 Ctrl' : 'V'
+let globalPTT = false, activeRoom = null, voice, monitor, lastOverlay
+const keys = setupKeys(changeKey)
+const talkKey = () => keys.name(globalPTT ? 'nativeTalk' : 'talk')
 const quality = () => profiles[$('quality').value]
 const genNick = () => ['夜行松鼠','海盐汽水','极光船长','橘子星人','薄荷企鹅','月球来客'][Math.floor(Math.random()*6)] + Math.floor(Math.random()*90 + 10)
 $('nickname').value = localStorage.getItem('nickname') || genNick()
@@ -26,6 +30,65 @@ for (const id of ['quality', 'budget']) {
   const saved = localStorage.getItem(id)
   if ([...$(id).options].some(o => o.value === saved)) $(id).value = saved
 }
+for (const id of ['noise','echo','autoGain','threshold','gain','overlay','corner','opacity']) restoreControl($(id))
+const roomSettings = ['watchMode','quality','budget','gameVol']
+function rememberRoom() {
+  if (!activeRoom) return
+  const { value: watch } = $('watchMode')
+  activeRoom = saveRoom(activeRoom, { watch, quality: $('quality').value, budget: $('budget').value, gameVol: $('gameVol').value })
+}
+function restoreRoom(room) {
+  if (!room) return
+  for (const id of roomSettings) {
+    const el = $(id)
+    const value = room[id === 'watchMode' ? 'watch' : id]
+    if (el.type === 'range' || [...el.options].some(o => o.value === value)) el.value = value
+  }
+}
+for (const id of roomSettings) $(id).addEventListener('change', rememberRoom)
+function recentRooms() {
+  const rooms = getRooms()
+  $('recent').hidden = !rooms.length
+  $('roomList').replaceChildren()
+  for (const room of rooms) {
+    const row = document.createElement('article')
+    const name = document.createElement('strong')
+    name.textContent = room.name
+    const select = document.createElement('button')
+    select.textContent = room.host ? '重新开房' : '加入房间'
+    select.onclick = () => {
+      key = room.key || ''
+      $('roomName').value = room.name
+      $('rememberInvite').checked = !room.host
+      history.replaceState(null, '', key ? '/#' + key : '/')
+      $('recentBox').close()
+      lobby()
+      $('entry').requestSubmit()
+    }
+    const remove = document.createElement('button')
+    remove.className = 'square'
+    remove.textContent = '×'
+    remove.setAttribute('aria-label', '移除' + room.name)
+    remove.onclick = () => {
+      forgetRoom(room)
+      if (room.key === key) $('rememberInvite').checked = false
+      if (room.host && room.name === $('roomName').value) $('roomName').value = ''
+      recentRooms()
+    }
+    row.append(name, select, remove)
+    $('roomList').append(row)
+  }
+  if (!rooms.length) $('recentBox').close()
+}
+$('recent').onclick = () => { recentRooms(); if (!$('recent').hidden) $('recentBox').showModal() }
+$('clearRooms').onclick = () => {
+  forgetRoom()
+  $('rememberInvite').checked = false
+  $('roomName').value = ''
+  recentRooms()
+}
+if (local) $('roomName').value = getRooms().find(r => r.host)?.name || ''
+$('rememberInvite').checked = !!key && getRooms().some(r => r.key === key)
 for (const dialog of document.querySelectorAll('dialog')) {
   dialog.querySelector('.close').onclick = () => dialog.close()
   dialog.addEventListener('click', e => {
@@ -62,6 +125,10 @@ function playJoinChime() {
 function lobby(error = '') {
   document.body.classList.remove('inRoom')
   $('lobby').hidden = $('how').hidden = false
+  $('roomTitle').hidden = true
+  $('roomField').hidden = !local || !!key
+  $('rememberField').hidden = !key || !!sessionStorage.getItem('owner-' + key)
+  recentRooms()
   $('room').hidden = $('roomActions').hidden = true
   $('title').textContent = key ? '加入小队' : '开个房间'
   $('subtitle').textContent = key ? '取个昵称，和队友一起开黑。' : '共享游戏画面，和队友实时语音。'
@@ -72,6 +139,12 @@ function lobby(error = '') {
   $('home').hidden = !key || !local
 }
 lobby()
+window.addEventListener('hashchange', () => {
+  if (self || socket) return
+  key = location.hash.slice(1)
+  $('rememberInvite').checked = !!key && getRooms().some(r => r.key === key)
+  lobby()
+})
 function send(type, fields = {}) {
   if ((type === 'join' || online) && socket?.readyState === WebSocket.OPEN) socket.send(JSON.stringify({ type, ...fields }))
 }
@@ -80,6 +153,8 @@ $('entry').onsubmit = e => {
   const name = $('nickname').value.trim()
   if (!name) { $('nickname').focus(); return }
   localStorage.setItem('nickname', name)
+  const saved = getRooms().find(r => key ? r.key === key : r.host && r.name === ($('roomName').value.trim() || '游戏小队'))
+  restoreRoom(saved)
   if (!window.RTCPeerConnection || !window.isSecureContext) return lobby('请使用新版 Chrome 或 Edge 打开完整链接。')
   context = new AudioContext({ latencyHint: 'interactive' })
   context.resume().catch(() => {})
@@ -93,7 +168,10 @@ function connect(name) {
   const ws = socket = new WebSocket(location.origin.replace(/^http/, 'ws') + '/room')
   const deadline = setTimeout(() => ws.close(), 12000)
   ws.onopen = () => {
-    if (ws === socket) send('join', { key, name, resume, watch: $('watchMode').value, owner: sessionStorage.getItem('owner-' + key) })
+    if (ws === socket) send('join', {
+      key, name, resume, watch: $('watchMode').value, owner: sessionStorage.getItem('owner-' + key),
+      roomName: $('roomName').value.trim(), hotkey: local ? keys.global : undefined
+    })
   }
   ws.onmessage = e => {
     if (socket !== ws) return
@@ -111,12 +189,24 @@ function connect(name) {
         self = msg.id
         key = msg.key
         owner = msg.owner
-        globalPTT = msg.globalPTT
+        globalPTT = !!msg.native
+        keys.setNative(globalPTT)
+        $('roomTitle').hidden = false
+        $('roomTitle').textContent = msg.roomName
+        document.title = msg.roomName + ' · 同频'
+        if (!reconnecting) {
+          if (owner) {
+            $('roomName').value = msg.roomName
+            activeRoom = { name: msg.roomName, host: true }
+          } else if ($('rememberInvite').checked) activeRoom = { key, name: msg.roomName, host: false }
+          else forgetRoom({ host: false, key })
+          rememberRoom()
+          $('roomList').replaceChildren()
+        }
+        setupOverlay()
         $('hotkeyHelp').hidden = true
         if (!reconnecting) $('ptt').checked = false
-        $('pttLabel').textContent = '按住 ' + talkKey() + ' 说话'
-        $('pttHelp').textContent = globalPTT ? '开麦后切到游戏也能用。仅在此模式下检测右 Ctrl。' : '需要开启麦克风，且此页面在前台。'
-        if (mic && globalPTT && $('ptt').checked) send('ptt', { on: true })
+        if (mic && globalPTT && $('ptt').checked) requestPTT(true)
         if (owner) sessionStorage.setItem('owner-' + key, owner)
         history.replaceState(null, '', '/#' + key)
         iceServers = msg.iceServers
@@ -130,14 +220,18 @@ function connect(name) {
       case 'joined': playJoinChime(); break
       case 'hotkey':
         if (msg.state === 'toggle') {
-          if (shortcut) $('mic').click()
+          if (shortcut && !keys.recording) $('mic').click()
           break
         }
-        shortcut = msg.state === 'ready' ? 'Ctrl + Alt + M' : msg.state === 'ready-k' ? 'Ctrl + Alt + K' : ''
+        if (msg.state === 'unavailable') {
+          keys.reject(msg.active)
+          shortcut = msg.active ? combination(msg.active) : ''
+        } else shortcut = combination(msg)
         $('hotkeyHelp').hidden = false
-        $('hotkeyHelp').textContent = shortcut ? '游戏中按 ' + shortcut + ' 开关麦' : '全局快捷键不可用，请在本页按 M 开关麦。'
+        $('hotkeyHelp').textContent = shortcut ? '游戏中按 ' + shortcut + ' 开关麦' : '全局快捷键不可用，请在本页按 ' + keys.name('mic') + ' 开关麦。'
         refresh()
         break
+      case 'overlayState': overlayStatus(msg.state); break
       case 'roster':
         const prior = members
         members = msg.members
@@ -191,6 +285,10 @@ function connect(name) {
       4002: '房间已锁定，请房主解锁后再试。', 4003: '房间已满。', 4004: '房主已在其他页面进入。',
       4005: '重连资格已过期，请重新加入房间。'
     }
+    if (e.code === 4001 && key) {
+      forgetRoom({ host: false, key })
+      $('rememberInvite').checked = false
+    }
     if (errors[e.code] || !self) {
       finish(errors[e.code] || '暂时连不上房间，请检查网络和启动窗口。')
       return
@@ -204,7 +302,6 @@ function connect(name) {
 function removeLinks() {
   for (const link of links.values()) link.close()
   links.clear()
-  for (const row of rows.values()) clearMeter(row)
   rows.clear()
   $('members').replaceChildren()
 }
@@ -224,6 +321,9 @@ function finish(error) {
   socket?.close()
   socket = null
   stopDisplay(false)
+  stopMonitor()
+  voice?.close()
+  voice = null
   release(micStream)
   mic = micStream = null
   removeLinks()
@@ -237,6 +337,13 @@ function finish(error) {
     history.replaceState(null, '', '/')
   }
   self = owner = publicOrigin = sharer = null
+  document.title = '同频 · SquadCast'
+  activeRoom = null
+  globalPTT = false
+  $('audioHint').textContent = ''
+  $('gameVol').value = '70'
+  $('roomTitle').textContent = ''
+  if (!key) $('rememberInvite').checked = false
   plan.clear()
   $('networkStats').replaceChildren()
   $('watchMode').value = 'auto'
@@ -265,7 +372,6 @@ function reconcile(prior) {
   updatePlan()
   for (const [id, row] of rows) {
     if (members.some(m => m.id === id)) continue
-    clearMeter(row)
     row.el.remove()
     rows.delete(id)
     links.get(id)?.close()
@@ -308,37 +414,62 @@ function addRow(m) {
   rows.set(m.id, { el, volume, label: get('small'), retry: get('button'), icon: get('.micIcon') })
   $('members').append(el)
 }
-function clearMeter(row) {
-  row.meter?.disconnect()
-  row.analyser?.disconnect()
-  row.meter?.context.close()
-  row.meter = row.analyser = row.samples = null
-  row.el.classList.remove('speaking')
-}
-function meter(row, stream) {
-  if (!context || !stream || row.meter?.mediaStream === stream) return
-  clearMeter(row)
-  // 麦克风的采样器随本次采集关闭。提示音使用房间自己的上下文。
-  const input = new AudioContext({ latencyHint: 'interactive' })
-  row.meter = input.createMediaStreamSource(stream)
-  row.analyser = input.createAnalyser()
-  row.analyser.fftSize = 512
-  row.samples = new Float32Array(512)
-  row.meter.connect(row.analyser)
-}
-setInterval(() => {
-  for (const [id, row] of rows) {
-    if (row.icon.classList.contains('off')) continue
-    if (id !== self) {
-      row.el.classList.toggle('speaking', !!links.get(id)?.speaking())
-      continue
-    }
-    if (!row.analyser) continue
-    row.analyser.getFloatTimeDomainData(row.samples)
-    const speaking = row.samples.some(v => Math.abs(v) > 0.038)
-    row.el.classList.toggle('speaking', speaking)
+function pushOverlay(force = false) {
+  if (!globalPTT || !online || !$('overlay').checked) return
+  const delays = [...links.values()].map(l => l.statsNow?.rtt).filter(Number.isFinite)
+  const packet = {
+    on: true, corner: $('corner').value, opacity: Number($('opacity').value),
+    speaking: members.filter(m => rows.get(m.id)?.el.classList.contains('speaking')).map(m => m.id),
+    rtt: delays.length ? Math.max(...delays) : null,
   }
-}, 100)
+  const stamp = JSON.stringify(packet)
+  if (force || lastOverlay !== stamp) send('overlay', packet)
+  lastOverlay = stamp
+}
+function setupOverlay() {
+  for (const id of ['overlay','corner','opacity']) $(id).disabled = !globalPTT
+  $('opacityLabel').textContent = $('opacity').value + '%'
+  $('overlayState').textContent = globalPTT ? ($('overlay').checked ? '正在启动悬浮窗…' : '在主屏幕上方显示小队状态。')
+    : '游戏悬浮窗需要 Windows 便携版房主启动。'
+  pushOverlay(true)
+}
+function overlayStatus(state) {
+  const labels = {
+    ready: '已显示悬浮窗。', 'hide-ready': '按 Ctrl + Alt + H 隐藏或恢复悬浮窗。',
+    'hide-unavailable': '悬浮窗已显示。隐藏快捷键被占用，可在这里关闭。',
+    hidden: '已临时隐藏，按 Ctrl + Alt + H 恢复。',
+    visible: '已显示，按 Ctrl + Alt + H 临时隐藏。',
+    off: '悬浮窗已关闭。', unavailable: '悬浮窗启动失败，请检查便携包内的 TalkKey.exe。',
+  }
+  $('overlayState').textContent = labels[state] || ''
+  if (state === 'unavailable') $('overlay').checked = false
+}
+$('overlay').onchange = () => {
+  rememberControl($('overlay'))
+  if ($('overlay').checked) setupOverlay()
+  else send('overlay', { on: false })
+}
+for (const id of ['corner','opacity']) $(id).oninput = () => {
+  rememberControl($(id))
+  $('opacityLabel').textContent = $('opacity').value + '%'
+}
+let overlayTick = 0
+setInterval(() => {
+  if (!self) return
+  const now = performance.now()
+  const level = voice?.level() || 0
+  if ($('settingsBox').open) $('level').value = Math.min(1, level * 5)
+  for (const [id, row] of rows) {
+    const active = id === self ? level > Math.max(0.025, thresholdLevel(Number($('threshold').value))) && Number($('gain').value) > 0
+      : links.get(id)?.speaking()
+    if (active) row.talkUntil = now + 240
+    row.el.classList.toggle('speaking', row.talkUntil > now && !row.icon.classList.contains('off'))
+  }
+  if (now >= overlayTick) {
+    pushOverlay()
+    overlayTick = now + 100
+  }
+}, 40)
 function memberState() {
   let failed = false
   for (const m of members) {
@@ -362,15 +493,13 @@ function memberState() {
       else if (!link.statsNow?.relay) details.push('已连接')
     }
     row.label.textContent = details.join(' · ')
-    if (mine) row.el.querySelector('.micShortcut').textContent = shortcut ? shortcut + ' 开关麦' : '本页按 M 开关麦'
+    if (mine) row.el.querySelector('.micShortcut').textContent = shortcut ? shortcut.replaceAll(' + ', '+') + ' 开关麦' : '本页按 ' + keys.name('mic') + ' 开关麦'
     row.label.title = '毫秒数为网络往返时间，不含画面采集和编解码'
     row.retry.hidden = !broken || m.offline || !online
     row.volume.hidden = mine || !m.mic
     const on = mine ? mic?.enabled : m.mic
     icon(row.icon, on ? 'mic' : 'micOff')
     row.icon.classList.toggle('off', !on)
-    if (mine && on) meter(row, micStream)
-    if (mine && !mic && row.meter) clearMeter(row)
     if (!on) row.el.classList.remove('speaking')
   }
   $('networkHint').hidden = !failed
@@ -382,6 +511,7 @@ function playback() {
     const link = links.get(m.id)
     if (!link) continue
     for (const [key, el] of Object.entries(link.audio)) {
+      routeElement(el)
       const game = key === 'game'
       el.volume = Number((game ? $('gameVol') : rows.get(m.id).volume).value) / 100
       // 语音由发送端直接禁用轨道，避免等待房间状态同步而丢掉按键说话的开头。
@@ -422,9 +552,9 @@ function refresh() {
   $('leave').title = owner ? '结束房间，所有队友将离开' : '离开房间'
   $('leave').querySelector('span').textContent = owner ? '结束房间' : '离开'
   const micLabel = !mic ? (openingMic ? '取消开麦' : '开麦') : $('ptt').checked ? (pttDown ? '说话中' : '按 ' + talkKey() + ' 说话') : '关麦'
-  button('mic', mic?.enabled ? 'mic' : 'micOff', micLabel, micLabel + (shortcut ? '（M / ' + shortcut + '）' : '（M）'))
+  button('mic', mic?.enabled ? 'mic' : 'micOff', micLabel, micLabel + '（' + [keys.name('mic'), shortcut].filter(Boolean).join(' / ') + '）')
   $('mic').classList.toggle('active', !!mic)
-  button('deafen', deaf ? 'mute' : 'headphones', deaf ? '恢复收听' : '静音收听', deaf ? '恢复收听 (D)' : '关闭收听，麦克风不变 (D)')
+  button('deafen', deaf ? 'mute' : 'headphones', deaf ? '恢复收听' : '静音收听', (deaf ? '恢复收听' : '关闭收听，麦克风不变') + ' (' + keys.name('deafen') + ')')
   $('deafen').classList.toggle('danger', deaf)
   button('share', mine ? 'stop' : 'share', mine ? '停止共享' : sharer ? '队友共享中' : '共享屏幕')
   $('share').classList.toggle('danger', mine)
@@ -639,70 +769,234 @@ $('quality').onchange = async () => {
     sync()
   }
 }
-async function listDevices() {
-  const select = $('device')
-  const active = select.value
-  const devices = await navigator.mediaDevices.enumerateDevices().catch(() => [])
-  select.replaceChildren(new Option('系统默认麦克风', ''))
-  for (const d of devices) {
-    if (d.kind === 'audioinput' && d.deviceId && d.deviceId !== 'default' && d.label) select.add(new Option(d.label, d.deviceId))
-  }
-  select.value = [...select.options].some(o => o.value === active) ? active : ''
+let preferredInput = localStorage.getItem('inputDevice') || ''
+let preferredOutput = localStorage.getItem('outputDevice') || ''
+let outputPending = !!preferredOutput
+const canRoute = typeof HTMLMediaElement.prototype.setSinkId === 'function'
+// 隐私模式和部分浏览器会在页面之间轮换设备 ID。只接受唯一同名设备。
+function lookupDevice(devices, kind, id, label) {
+  if (!id) return ''
+  const candidates = devices.filter(d => d.kind === kind && d.deviceId && d.deviceId !== 'default')
+  if (candidates.some(d => d.deviceId === id)) return id
+  const named = candidates.filter(d => label && d.label === label)
+  return named.length === 1 ? named[0].deviceId : ''
 }
-$('settings').onclick = () => { listDevices(); $('settingsBox').showModal() }
+function storeDevice(id, value, label) {
+  localStorage.setItem(id, value)
+  if (value && label) localStorage.setItem(id + 'Label', label)
+  else localStorage.removeItem(id + 'Label')
+}
+async function listDevices() {
+  const devices = await navigator.mediaDevices.enumerateDevices().catch(() => [])
+  if (!self) return
+  if (preferredOutput && devices.some(d => d.kind === 'audiooutput' && d.label)) {
+    const restored = lookupDevice(devices, 'audiooutput', preferredOutput, localStorage.getItem('outputDeviceLabel'))
+    if (!restored) $('audioHint').textContent = '原输出设备已断开，已切回系统默认输出。'
+    preferredOutput = restored
+  }
+  for (const [id, kind, label, saved] of [
+    ['device','audioinput','系统默认麦克风',preferredInput],
+    ['output','audiooutput','系统默认输出',preferredOutput]
+  ]) {
+    const select = $(id)
+    select.replaceChildren(new Option(label, ''))
+    for (const d of devices) {
+      if (d.kind === kind && d.deviceId && d.deviceId !== 'default' && d.label) select.add(new Option(d.label, d.deviceId))
+    }
+    if ([...select.options].some(o => o.value === saved)) select.value = saved
+  }
+  $('output').disabled = !canRoute
+  if (!canRoute) $('audioHint').textContent = '当前浏览器仅支持系统默认输出。'
+  else if (outputPending || localStorage.getItem('outputDevice') !== preferredOutput) await routeOutput()
+}
+const routes = new WeakMap()
+function routeElement(el) {
+  if (!canRoute || outputPending || (el.sinkId === preferredOutput && !routes.has(el)) || routes.get(el) === preferredOutput) return
+  const id = preferredOutput
+  routes.set(el, id)
+  el.setSinkId(id).catch(() => {
+    if (preferredOutput && id === preferredOutput && self) {
+      $('audioHint').textContent = '无法切换输出设备，已使用系统默认输出。'
+      routeOutput('')
+    }
+  }).finally(() => { if (routes.get(el) === id) routes.delete(el) })
+}
+async function routeOutput(id = preferredOutput) {
+  if (!canRoute) return
+  outputPending = false
+  preferredOutput = id
+  storeDevice('outputDevice', id, $('output').selectedOptions[0]?.textContent)
+  if (!id) $('output').value = ''
+  for (const link of links.values()) for (const el of Object.values(link.audio)) routeElement(el)
+  if (monitor) routeElement(monitor)
+  if (context?.setSinkId && context.sinkId !== id) {
+    try { await context.setSinkId(id) }
+    catch { if (self && id === preferredOutput) $('audioHint').textContent = '提示音将使用系统默认输出。' }
+  }
+}
+$('output').onchange = () => { $('audioHint').textContent = ''; routeOutput($('output').value) }
+
+function stopMonitor() {
+  if (monitor) {
+    monitor.pause()
+    monitor.srcObject = null
+    monitor = null
+    $('audioHint').textContent = ''
+  }
+  $('monitor').textContent = '试听麦克风'
+  $('monitor').setAttribute('aria-pressed', 'false')
+}
+$('monitor').onclick = async () => {
+  if (monitor) return stopMonitor()
+  if (!mic?.enabled || deaf) {
+    $('audioHint').textContent = '试听前请开麦、恢复收听并关闭按住说话。'
+    return
+  }
+  const player = monitor = new Audio()
+  player.srcObject = new MediaStream([mic])
+  routeElement(player)
+  $('monitor').textContent = '停止试听'
+  $('monitor').setAttribute('aria-pressed', 'true')
+  $('audioHint').textContent = '请佩戴耳机。试听时队友仍能听见你，离开此页自动停止。'
+  try { await player.play() }
+  catch {
+    if (monitor === player) {
+      stopMonitor()
+      $('audioHint').textContent = '试听失败，请检查输出设备。'
+    }
+  }
+}
+function selectSettings(id) {
+  stopMonitor()
+  keys.cancel()
+  for (const b of document.querySelectorAll('[data-tab]')) {
+    const selected = b.dataset.tab === id
+    b.setAttribute('aria-pressed', String(selected))
+    $(b.dataset.tab).hidden = !selected
+  }
+  $('settingsBox').scrollTop = 0
+}
+for (const b of document.querySelectorAll('[data-tab]')) b.onclick = () => selectSettings(b.dataset.tab)
+$('settingsBox').onclose = () => { stopMonitor(); keys.cancel() }
+$('settings').onclick = () => {
+  listDevices()
+  selectSettings('voicePage')
+  $('settingsBox').showModal()
+}
+function voiceSettings() {
+  return { threshold: Number($('threshold').value), gain: Number($('gain').value) }
+}
+function showVoiceSettings() {
+  const settings = voiceSettings()
+  $('gainLabel').textContent = settings.gain + '%'
+  $('thresholdLabel').textContent = settings.threshold ? Math.round(20 * Math.log10(thresholdLevel(settings.threshold))) + ' dB' : '关闭'
+  voice?.update(settings)
+}
+showVoiceSettings()
+for (const id of ['threshold','gain']) $(id).oninput = () => {
+  rememberControl($(id))
+  showVoiceSettings()
+}
+function requestPTT(on) { send('ptt', { on, vk: keys.key('nativeTalk') }) }
 function micState() {
-  if (mic) mic.enabled = !$('ptt').checked || pttDown
+  const on = !$('ptt').checked || pttDown
+  if (voice) voice.setEnabled(on)
+  else if (mic) mic.enabled = on
+  if (!mic?.enabled) stopMonitor()
   send('mic', { on: !!mic?.enabled })
   refresh()
 }
-async function setMic(on) {
+async function setMic(on, deviceId = preferredInput) {
   const current = ++micRequest
   openingMic = $('device').disabled = on
   const prev = micStream
+  let next, processed
+  const roomContext = context
   try {
     if (on) {
       refresh()
-      const deviceId = $('device').value
-      const stream = await navigator.mediaDevices.getUserMedia({ audio: {
-        deviceId: deviceId ? { exact: deviceId } : undefined,
-        echoCancellation: true, noiseSuppression: true, autoGainControl: true, channelCount: 1
+      const capture = id => navigator.mediaDevices.getUserMedia({ audio: {
+        deviceId: id ? { exact: id } : undefined,
+        echoCancellation: $('echo').checked, noiseSuppression: $('noise').checked,
+        autoGainControl: $('autoGain').checked, channelCount: 1
       } })
-      if (current !== micRequest) { release(stream); return }
-      micStream = stream
-      mic = stream.getAudioTracks()[0]
-      mic.onended = () => {
-        if (mic !== stream.getAudioTracks()[0]) return
+      try { next = await capture(deviceId) }
+      catch (err) {
+        if (!deviceId || prev || current !== micRequest || !['OverconstrainedError','NotFoundError'].includes(err.name)) throw err
+        next = await capture('')
+        const devices = await navigator.mediaDevices.enumerateDevices()
+        if (current !== micRequest) return
+        deviceId = lookupDevice(devices, 'audioinput', deviceId, localStorage.getItem('inputDeviceLabel'))
+        if (deviceId && next.getAudioTracks()[0].getSettings().deviceId !== deviceId) {
+          release(next)
+          next = await capture(deviceId)
+        } else if (!deviceId) notice('原麦克风不可用，已切换到系统默认麦克风。')
+      }
+      if (current !== micRequest) return
+      await prepareVoice(roomContext)
+      if (current !== micRequest) return
+      processed = createVoice(roomContext, next, voiceSettings())
+    }
+    stopMonitor()
+    voice?.close()
+    release(prev)
+    voice = processed
+    mic = voice?.track || null
+    micStream = next || null
+    if (on) {
+      preferredInput = deviceId
+      const input = micStream.getAudioTracks()[0]
+      storeDevice('inputDevice', deviceId, input.label)
+      input.onended = () => {
+        if (input !== micStream?.getAudioTracks()[0]) return
         setMic(false)
-        $('device').value = ''
+        preferredInput = ''
+        storeDevice('inputDevice', '')
         listDevices()
-        notice('麦克风已断开。请检查设备，按 M 使用默认麦克风。')
+        notice('麦克风已断开。请检查设备，按 ' + keys.name('mic') + ' 使用默认麦克风。')
       }
       listDevices()
-    } else mic = micStream = null
-    release(prev)
-    if (!mic) pttDown = false
-    if (globalPTT && $('ptt').checked) send('ptt', { on: !!mic })
+    } else pttDown = false
+    if (globalPTT && $('ptt').checked) requestPTT(!!mic)
     micState()
     sync()
-  } catch {
+    return true
+  } catch (error) {
     if (current !== micRequest) return
-    if ($('settingsBox').open) $('settingsBox').close()
-    notice(prev ? '切换失败，已保留原麦克风。' : '当前已关麦。请检查麦克风权限和设备，再点「开麦」。')
-    $('device').value = prev?.getAudioTracks()[0]?.getSettings().deviceId || ''
+    console.warn('启用麦克风失败', error.name)
+    const text = prev ? '切换失败，已保留原麦克风。' : '当前已关麦。请检查浏览器版本、麦克风权限和设备，再点「开麦」。'
+    if ($('settingsBox').open) $('audioHint').textContent = text
+    else notice(text)
+    $('device').value = preferredInput
+    return false
   } finally {
+    if (next && micStream !== next) { processed?.close(); release(next) }
     if (current === micRequest) {
+      if (outputPending && !mic) listDevices()
       openingMic = $('device').disabled = false
       refresh()
     }
   }
 }
 $('mic').onclick = () => setMic(!mic && !openingMic)
-$('device').onchange = () => { if (mic) setMic(true) }
+$('device').onchange = () => {
+  const id = $('device').value
+  if (mic) setMic(true, id)
+  else {
+    preferredInput = id
+    storeDevice('inputDevice', id, $('device').selectedOptions[0]?.textContent)
+  }
+}
+for (const id of ['noise','echo','autoGain']) $(id).onchange = async () => {
+  const control = $(id)
+  if (mic && await setMic(true) === false) control.checked = !control.checked
+  rememberControl(control)
+}
 navigator.mediaDevices?.addEventListener('devicechange', () => { if (self) listDevices() })
-$('deafen').onclick = () => { deaf = !deaf; refresh() }
+$('deafen').onclick = () => { deaf = !deaf; if (deaf) stopMonitor(); refresh() }
 $('ptt').onchange = () => {
   pttDown = false
-  if (globalPTT && mic) send('ptt', { on: $('ptt').checked })
+  if (globalPTT && mic) requestPTT($('ptt').checked)
   micState()
 }
 function push(down) {
@@ -710,12 +1004,23 @@ function push(down) {
   pttDown = down
   micState()
 }
+function changeKey(action) {
+  if (globalPTT && ['global','reset'].includes(action)) send('hotkey', keys.global)
+  if (['nativeTalk','talk','reset'].includes(action)) {
+    push(false)
+    if (globalPTT && mic && $('ptt').checked) requestPTT(true)
+  }
+  refresh()
+}
 window.addEventListener('keydown', e => {
-  if (!self || e.repeat || e.ctrlKey || e.altKey || e.metaKey || document.querySelector('dialog[open]')) return
-  if (e.code === 'KeyV' && !globalPTT) push(true)
-  else if (e.code === 'KeyM') $('mic').click()
-  else if (e.code === 'KeyD') $('deafen').click()
-  else if (e.code === 'KeyF' && !$('screen').hidden) $('full').click()
+  if (!self || e.repeat || e.ctrlKey || e.altKey || e.metaKey || e.shiftKey || document.querySelector('dialog[open]')) return
+  const vk = vkOf(e)
+  if (vk === keys.key('talk') && !globalPTT && $('ptt').checked) push(true)
+  else if (vk === keys.key('mic')) $('mic').click()
+  else if (vk === keys.key('deafen')) $('deafen').click()
+  else if (vk === keys.key('full') && !$('screen').hidden) $('full').click()
+  else return
+  e.preventDefault()
 })
-window.addEventListener('keyup', e => { if (e.code === 'KeyV' && !globalPTT) push(false) })
-window.addEventListener('blur', () => { if (!globalPTT) push(false) })
+window.addEventListener('keyup', e => { if (vkOf(e) === keys.key('talk') && !globalPTT) push(false) })
+window.addEventListener('blur', () => { if (!globalPTT) push(false); if (keys.recording) keys.cancel() })

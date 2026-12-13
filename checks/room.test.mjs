@@ -65,12 +65,16 @@ async function start(t) {
 
 test('锁房重连保留原分享者，凭证仅供本人恢复，重连不重复响铃', { timeout: 10_000 }, async t => {
   const { join, tick } = await start(t)
-  const host = await join({}, true)
-  const { key, resume: hostToken, owner } = await host.next('ready')
+  const host = await join({ roomName: '  今晚\n开黑   ' }, true)
+  const { key, resume: hostToken, owner, roomName, native } = await host.next('ready')
+  assert.equal(roomName, '今晚 开黑')
+  assert.equal(native, false, '隔离测试不注册本机助手')
   await host.next('roster')
   await host.next('joined')
-  const guest = await join({ key, watch: 'low', reconnecting: true })
-  const { id, resume, resumed } = await guest.next('ready')
+  const guest = await join({ key, watch: 'low', reconnecting: true, roomName: '修改房名' })
+  const { id, resume, resumed, roomName: actual, native: guestNative } = await guest.next('ready')
+  assert.equal(actual, roomName)
+  assert.equal(guestNative, false)
   assert.ok(resume && hostToken && resume !== hostToken)
   assert.equal(resumed, false)
   const initial = await host.next('roster')
@@ -94,6 +98,7 @@ test('锁房重连保留原分享者，凭证仅供本人恢复，重连不重�
   const back = await join({ key, resume })
   const ready = await back.next('ready')
   assert.equal(ready.resumed, true)
+  assert.equal(ready.roomName, roomName)
   assert.equal(ready.id, id)
   const restored = await host.next('roster')
   assert.equal(restored.sharer, id)
@@ -118,7 +123,8 @@ test('锁房重连保留原分享者，凭证仅供本人恢复，重连不重�
 test('房主恢复后旧计时器不关房，队友超时释放席位，房主超时清房', { timeout: 10_000 }, async t => {
   const { join, tick } = await start(t)
   const host = await join({}, true)
-  const { key, id, owner, resume } = await host.next('ready')
+  const { key, id, owner, resume, roomName } = await host.next('ready')
+  assert.equal(roomName, '游戏小队')
   const guest = await join({ key })
   const guestToken = (await guest.next('ready')).resume
   await guest.next('roster')
