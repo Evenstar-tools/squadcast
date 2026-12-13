@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
 import { chromium } from 'playwright'
+import { installDisplay, video } from './display.mjs'
 
 const base = process.env.BASE_URL || 'http://127.0.0.1:4173'
 const errors = []
@@ -8,7 +9,7 @@ const browser = await chromium.launch({
 })
 
 // 只替换系统选屏。传输、编解码、麦克风开关和远端播放均走产品实际逻辑。
-function installDisplay() {
+function observeRoom() {
   window.activeMeters = 0
   const createSource = AudioContext.prototype.createMediaStreamSource
   AudioContext.prototype.createMediaStreamSource = function (stream) {
@@ -49,43 +50,13 @@ function installDisplay() {
     if (this.frequency.value < 1000) window.bells.push(this.frequency.value)
     return start.apply(this, args)
   }
-  window.captures = 0
-  navigator.mediaDevices.getDisplayMedia = async () => {
-    const canvas = document.createElement('canvas')
-    canvas.width = 1280
-    canvas.height = 720
-    const ctx = canvas.getContext('2d')
-    const stream = canvas.captureStream(30)
-    const track = stream.getVideoTracks()[0]
-    // 第二次共享才附加游戏音轨，不让游戏声干扰第一轮麦克风静音检查。
-    let tone
-    if (++window.captures === 2) {
-      const audio = window.testContext ??= new AudioContext()
-      const output = audio.createMediaStreamDestination()
-      tone = audio.createOscillator()
-      tone.frequency.value = 1400
-      tone.connect(output)
-      tone.start()
-      stream.addTrack(output.stream.getAudioTracks()[0])
-    }
-    let frame = 0
-    const timer = setInterval(() => {
-      if (track.readyState === 'ended') {
-        tone?.stop()
-        tone?.disconnect()
-        return clearInterval(timer)
-      }
-      ctx.fillStyle = frame++ % 12 < 6 ? 'red' : 'blue'
-      ctx.fillRect(0, 0, canvas.width, canvas.height)
-    }, 40)
-    return stream
-  }
 }
 
 async function enter(name, url, roomName) {
   const page = await browser.newPage()
   page.setDefaultTimeout(20_000)
   page.on('pageerror', error => errors.push(name + ' ' + error.message))
+  await page.addInitScript(observeRoom)
   await page.addInitScript(installDisplay)
   await page.goto(url)
   await page.locator('#profileButton').click()
@@ -131,21 +102,6 @@ async function viewers(host, count) {
   }, count)
 }
 
-async function video(page) {
-  // 只有动态画面还不够，默认档位曾在本机直连被降到 320 × 180。
-  await page.waitForFunction(() => document.querySelector('#screen')?.videoWidth >= 1280)
-  // 连续看到两种测试色才算通过，避免把收到空轨或冻帧当作正在播放。
-  for (const channel of [0, 2]) {
-    await page.waitForFunction(c => {
-      const video = document.querySelector('#screen')
-      if (!video?.offsetWidth || video.readyState < 2 || video.paused) return false
-      const ctx = document.createElement('canvas').getContext('2d')
-      ctx.drawImage(video, 0, 0, 1, 1)
-      return ctx.getImageData(0, 0, 1, 1).data[c] > 180
-    }, channel, { polling: 60 })
-  }
-}
-
 async function voice(page, audible) {
   // Chromium 虚拟麦克风每半秒产生一次信号，静音需跨过多个周期。
   await page.waitForFunction(wanted => {
@@ -177,6 +133,7 @@ async function invitationFlow() {
   const page = await browser.newPage({ viewport: { width: 740, height: 500 } })
   page.setDefaultTimeout(7000)
   page.on('pageerror', error => errors.push(error.message))
+  await page.addInitScript(observeRoom)
   await page.addInitScript(installDisplay)
   await page.addInitScript(() => {
     Object.defineProperty(navigator, 'clipboard', { value: {
@@ -186,7 +143,7 @@ async function invitationFlow() {
       }
     } })
   })
-  let tries = 0
+  let tries = 0, connection
   const origin = 'https://room.example.org'
   const key = 'a'.repeat(32)
   const invite = origin + '/#' + key
@@ -198,8 +155,9 @@ async function invitationFlow() {
       assert.equal(msg.origin, origin)
       assert.ok(!msg.owner && !msg.hotkey)
       if (!tries++) return route.close({ code: 1011 })
+      connection = route
       const me = { id: 'testguest123', name: msg.name, host: false, watch: 'auto' }
-      route.send(JSON.stringify({ type: 'ready', key, id: me.id, roomName: '临时小队', iceServers: [], maxMembers: 6 }))
+      route.send(JSON.stringify({ type: 'ready', key, id: me.id, roomName: '游戏小队', iceServers: [], maxMembers: 6 }))
       route.send(JSON.stringify({ type: 'roster', publicOrigin: origin, members: [me] }))
     })
   })
@@ -226,8 +184,21 @@ async function invitationFlow() {
   await page.locator('#roomList button').first().click()
   await page.locator('#mic.active').waitFor()
   assert.equal(tries, 3)
+  // 0.1.x 的桥接应答没有 resume，掉线后必须释放采集，不得自动以新身份开麦。
+  await page.locator('#share').click()
+  await page.waitForFunction(() => window.lastDisplay?.deref()?.readyState === 'live')
+  await connection.close({ code: 1011 })
+  await page.locator('#error').waitFor()
+  assert.match(await page.innerText('#error'), /旧版房主/)
+  assert.equal(await page.inputValue('#joinLink'), invite)
+  // 断线也可能发生在 applyConstraints 尚未完成时，等待异步清理结束。
+  await page.waitForFunction(() => window.lastDisplay.deref()?.readyState !== 'live')
+  assert.equal(await page.evaluate(() => window.activeMeters), 0)
+  await page.click('#enter')
+  await page.locator('#mic.active').waitFor()
+  assert.equal(tries, 4)
   await page.close()
-  console.log('粘贴邀请、首次连接重试、自动复制、手动复制和跨域邀请记忆通过')
+  console.log('粘贴邀请、首次连接重试、复制、邀请记忆和旧版断线后重新加入通过')
 }
 
 try {

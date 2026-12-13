@@ -228,7 +228,7 @@ $('entry').onsubmit = e => {
     const number = parseCode(raw)
     const invitation = number ? { key: number, origin: location.origin } : !guestSite && parseInvitation(raw, location.origin)
     if (!invitation) {
-      lobby('请输入 12 位房间号或完整的邀请链接。')
+      lobby(guestSite && parseInvitation(raw) ? '这是临时邀请，请直接在浏览器中打开原链接。' : '请输入 12 位房间号或完整的邀请链接。')
       $('joinLink').select()
       return
     }
@@ -395,6 +395,8 @@ function connect(name, retryUntil = 0) {
       finish(errors[e.code] || '暂时连不上房间，请检查网络或请房主重新邀请。')
       return
     }
+    // 0.1.x 断线即释放席位。不能用新身份继续发送旧会话的语音或共享。
+    if (destination && !resume) return finish('旧版房主不支持自动重连，请重新加入房间。')
     // 信令短断与媒体断开分开处理。原采集和直连有明确的最长保留时间。
     expires ??= setTimeout(() => finish('重连超时，已停止共享和语音。请重新加入。'), 30000)
     refresh()
@@ -870,7 +872,8 @@ async function copy(value, localTest = false) {
     await navigator.clipboard.writeText(value)
     if (current !== self) return
     $('inviteBox').close()
-    notice(value === code ? '房间号已复制' : localTest ? '已复制本机链接，可在本机浏览器测试' : '邀请链接已复制，发给队友即可')
+    notice(value === code ? '房间号已复制' : localTest ? '已复制本机链接，可在本机浏览器测试'
+      : parseCode(value) ? '链接已复制，旧版队友可用浏览器打开' : '邀请链接已复制，发给队友即可')
   } catch {
     if (current !== self) return
     if (!$('inviteBox').open) $('inviteBox').showModal()
