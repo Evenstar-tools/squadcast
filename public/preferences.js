@@ -8,7 +8,8 @@ export function getRooms() {
   try { list = JSON.parse(localStorage.getItem(historyKey)) } catch {}
   if (!Array.isArray(list)) return []
   const valid = list.filter(r => typeof r?.name === 'string' && r.name &&
-    (r.host === true && !r.key || r.host === false && r.until > Date.now() && /^[\w-]{32}$/.test(r.key) &&
+    (r.host === true && !r.key || r.host === false && !r.origin && /^\d{12}$/.test(r.key) ||
+      r.host === false && r.until > Date.now() && /^[\w-]{32}$/.test(r.key) &&
       (!r.origin || parseInvitation(r.origin + '/#' + r.key)?.origin === r.origin)))
   if (valid.length !== list.length) localStorage.setItem(historyKey, JSON.stringify(valid))
   return valid
@@ -21,7 +22,7 @@ function same(a, b) {
   return a.host === b.host && (a.host ? a.name === b.name : a.key === b.key && a.origin === b.origin)
 }
 export function saveRoom({ host, name, key, until, origin }, { watch, quality, budget, gameVol }) {
-  const room = host ? { host: true, name } : { host: false, name, key, origin, until: until || Date.now() + day }
+  const room = host ? { host: true, name } : { host: false, name, key, origin, until: /^\d{12}$/.test(key) ? undefined : until || Date.now() + day }
   const list = getRooms().filter(r => !same(r, room))
   localStorage.setItem(historyKey, JSON.stringify([{ ...room, watch, quality, budget, gameVol }, ...list].slice(0, 5)))
   return room

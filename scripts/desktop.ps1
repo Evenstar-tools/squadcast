@@ -104,6 +104,17 @@ try {
         "/r:$app\Microsoft.Web.WebView2.Core.dll" "/r:$app\Microsoft.Web.WebView2.WinForms.dll" `
         "/win32icon:$tmp\desktop.ico" "/out:$exe" $source "$tmp\Version.cs"
     if ($LASTEXITCODE -ne 0) { throw '同频.exe 编译失败。' }
+    # 使用应用私有路径解析微软组件。带下载标记的程序集经 Assembly.LoadFrom 会报 0x80131515。
+    Set-Content -LiteralPath "$exe.config" -Encoding utf8 -Value @'
+<?xml version="1.0" encoding="utf-8"?>
+<configuration>
+  <runtime>
+    <assemblyBinding xmlns="urn:schemas-microsoft-com:asm.v1">
+      <probing privatePath="app"/>
+    </assemblyBinding>
+  </runtime>
+</configuration>
+'@
 } finally {
     $resolved = (Resolve-Path -LiteralPath $tmp).Path
     if ($resolved -ne $tmp -or (Split-Path -Parent $resolved) -ne $parent) { throw '构建目录与预期不符。' }

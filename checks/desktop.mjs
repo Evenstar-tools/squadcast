@@ -10,6 +10,7 @@ import { chromium } from 'playwright'
 
 assert.ok(process.platform === 'win32' && process.argv[2], '用法：node checks/desktop.mjs <解压后的 SquadCast 目录>')
 const executable = resolve(process.argv[2], '同频.exe')
+const live = process.argv.includes('--numbers')
 const binary = await readFile(executable)
 assert.equal(binary.readUInt16LE(binary.readUInt32LE(0x3c) + 24 + 68), 2, '客户端必须是无控制台的 Windows GUI 程序')
 const shell = script => execFileSync('pwsh.exe', ['-NoProfile', '-NonInteractive', '-Command', script], {
@@ -38,6 +39,7 @@ const launch = () => spawn(executable, [], {
   windowsHide: true, stdio: 'ignore',
   env: {
     ...process.env, PORT: String(busyPort), GUEST_PORT: '0', PUBLIC_URL: '', ICE_SERVERS: '[]',
+    SQUADCAST_NUMBERS: live ? '1' : '0', SQUADCAST_DATA: profile,
     WEBVIEW2_USER_DATA_FOLDER: profile,
     WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: [...media, '--remote-debugging-port=' + port].join(' '),
   },
@@ -150,10 +152,19 @@ try {
   const guest = await browser.newPage()
   guest.setDefaultTimeout(15_000)
   guest.on('pageerror', err => errors.push(err.message))
-  await guest.goto(host.url())
+  if (live) {
+    await host.waitForSelector('#roomCode:not(.pending)')
+    const number = (await host.innerText('#roomCode')).replace(/\s/g, '')
+    assert.match(number, /^\d{12}$/)
+    await guest.goto(origin.origin)
+    await guest.click('#join')
+    await guest.fill('#joinLink', number)
+  } else await guest.goto(host.url())
   await guest.locator('#enter').click()
   await guest.locator('#mic.active').waitFor()
   await guest.locator('.member:first-child.speaking').waitFor()
+  await host.waitForFunction(() => /Ping \d+ ms/.test(document.querySelector('#ping').textContent))
+  if (live) console.log('已安装桌面窗口真实注册房间号、访客填号和 Ping 通过')
   await host.locator('#share').click()
   for (const channel of [0, 2]) {
     await guest.waitForFunction(c => {

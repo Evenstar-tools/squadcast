@@ -40,4 +40,11 @@ jobs:
           cache: npm
       - run: npm ci --ignore-scripts --omit=dev
       - shell: pwsh
-        run: ./scripts/package.ps1
+        run: |
+          ./scripts/package.ps1
+          if (!(Test-Path "${env:ProgramFiles(x86)}/NSIS/makensis.exe") -and !(Get-Command makensis.exe -ErrorAction Ignore)) {
+            choco install nsis -y --no-progress
+            if ($LASTEXITCODE) { throw 'NSIS 安装失败' }
+          }
+          $version = (Get-Content package.json -Raw -Encoding utf8 | ConvertFrom-Json).version
+          ./scripts/installer.ps1 -Version $version -Archive "dist/同频-SquadCast-$version-Windows-x64.zip" -Target "dist/SquadCast-$version-Setup-x64.exe"

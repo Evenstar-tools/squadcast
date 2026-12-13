@@ -18,7 +18,6 @@ using Microsoft.Win32.SafeHandles;
 internal static class Desktop
 {
     internal static readonly string App = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "app");
-    internal const string Reinstall = "缺少客户端文件，请将同频压缩包完整解压到新目录，再双击「同频.exe」。";
 
     [DllImport("user32.dll")]
     static extern bool SetProcessDPIAware();
@@ -33,16 +32,29 @@ internal static class Desktop
         using (var activate = new EventWaitHandle(false, EventResetMode.AutoReset, @"Local\SquadCast.Desktop", out first))
         {
             if (!first) { activate.Set(); return; }
-            AppDomain.CurrentDomain.AssemblyResolve += (sender, args) => {
-                string name = new AssemblyName(args.Name).Name;
-                if (name != "Microsoft.Web.WebView2.Core" && name != "Microsoft.Web.WebView2.WinForms") return null;
-                return Assembly.LoadFrom(Path.Combine(App, name + ".dll"));
-            };
-            try { Run(activate); }
-            catch (Exception e) {
-                MessageBox.Show(e is FileNotFoundException || e is FileLoadException ? Reinstall :
-                    "无法启动同频。\n" + e.Message, "同频", MessageBoxButtons.OK, MessageBoxIcon.Error);
+            try {
+                CheckFiles();
+                Run(activate);
             }
+            catch (Exception e) {
+                string reason = e is FileLoadException || e is BadImageFormatException ?
+                    "无法加载客户端组件，请重新运行同频安装程序。\n" + e.Message :
+                    "无法启动同频。\n" + e.Message;
+                MessageBox.Show(reason, "同频", MessageBoxButtons.OK, MessageBoxIcon.Error);
+            }
+        }
+    }
+
+    static void CheckFiles()
+    {
+        string root = AppDomain.CurrentDomain.BaseDirectory;
+        foreach (string name in new[] {
+            "同频.exe.config", @"app\Microsoft.Web.WebView2.Core.dll",
+            @"app\Microsoft.Web.WebView2.WinForms.dll", @"app\WebView2Loader.dll",
+            @"app\bin\node.exe", @"app\server.mjs", @"app\public\index.html"
+        }) {
+            if (!File.Exists(Path.Combine(root, name)))
+                throw new FileNotFoundException("找不到「" + name + "」。请重新运行安装程序，或完整解压便携版。");
         }
     }
 
@@ -109,10 +121,6 @@ internal sealed class RoomWindow : Form
     {
         try {
             string node = Path.Combine(Desktop.App, "bin", "node.exe");
-            if (!File.Exists(node) || !File.Exists(Path.Combine(Desktop.App, "server.mjs"))) {
-                Fail(Desktop.Reinstall);
-                return;
-            }
             var ready = new TaskCompletionSource<string>();
             service = Process.Start(new ProcessStartInfo(node, "server.mjs --desktop") {
                 WorkingDirectory = Desktop.App, UseShellExecute = false, CreateNoWindow = true,
