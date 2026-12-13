@@ -44,7 +44,7 @@ export function setupKeys(changed) {
     }
     get('micHint').textContent = '进房默认开麦，按 ' + label(keys.mic) + ' 或点麦克风按钮关麦'
     get('full').title = '全屏 (' + label(keys.full) + ')'
-    get('pttHelp').textContent = native ? '仅开启按住说话并开麦时，助手才读取指定按键。在游戏中也有效。' : '仅此页面在前台时有效。Windows 便携版房主可另设全局关麦快捷键。'
+    get('pttHelp').textContent = native ? '仅开启按住说话并开麦时，助手才读取指定按键。在游戏中也有效。' : '仅当前窗口在前台时有效。Windows 桌面版房主可另设全局关麦快捷键。'
   }
   function cancel(message = help) {
     recording = null

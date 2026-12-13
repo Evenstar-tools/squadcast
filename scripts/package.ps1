@@ -31,7 +31,8 @@ if (-not (Test-Path -LiteralPath $csc)) { throw '缺少 .NET Framework 4.x 的 c
 # 在输出目录下独立暂存，成功后才把完整 ZIP 移到最终位置。
 $stage = Join-Path $output ("squadcast-build-" + [guid]::NewGuid().ToString('N'))
 $package = Join-Path $stage 'SquadCast'
-$bin = Join-Path $package 'bin'
+$app = Join-Path $package 'app'
+$bin = Join-Path $app 'bin'
 $tunnelVersion = '2026.12.0'
 $null = New-Item -ItemType Directory -Path $bin
 try {
@@ -58,29 +59,18 @@ try {
     $helper = Join-Path $bin 'TalkKey.exe'
     & $csc /nologo /target:exe /optimize+ /codepage:65001 /r:System.Windows.Forms.dll /r:System.Drawing.dll /r:System.Web.Extensions.dll "/out:$helper" (Join-Path $root 'TalkKey.cs')
     if ($LASTEXITCODE -ne 0) { throw 'TalkKey 编译失败。' }
-    Copy-Item -LiteralPath "$root/server.mjs", "$root/tunnel.mjs", "$root/TalkKey.cs" -Destination $package
-    $null = New-Item -ItemType Directory -Path "$package/public", "$package/node_modules"
-    foreach ($file in 'index.html', 'camp.svg', 'mark.svg', 'style.css', 'client.js', 'icons.js', 'rtc.js', 'quality.js', 'voice.js', 'shortcuts.js', 'preferences.js') {
-        Copy-Item -LiteralPath "$root/public/$file" -Destination "$package/public"
+    Copy-Item -LiteralPath "$root/server.mjs", "$root/tunnel.mjs", "$root/guest.mjs" -Destination $app
+    $null = New-Item -ItemType Directory -Path "$app/public", "$app/node_modules"
+    foreach ($file in 'index.html', 'camp.svg', 'mark.svg', 'style.css', 'client.js', 'icons.js', 'rtc.js', 'quality.js', 'voice.js', 'shortcuts.js', 'preferences.js', 'invitation.js') {
+        Copy-Item -LiteralPath "$root/public/$file" -Destination "$app/public"
     }
-    Copy-Item -LiteralPath $ws -Destination "$package/node_modules/ws" -Recurse
+    Copy-Item -LiteralPath $ws -Destination "$app/node_modules/ws" -Recurse
 
-    $launcher = @'
-@echo off
-setlocal
-pushd "%~dp0"
-title SquadCast
-"bin\node.exe" server.mjs --open
-if errorlevel 1 pause
-popd
-endlocal
-'@
-    Set-Content -LiteralPath "$package/启动同频.cmd" -Value ($launcher -replace '\r?\n', "`r`n") -Encoding ascii
+    & "$PSScriptRoot/desktop.ps1" -Package $package -Version $version
     $readme = Get-Content -LiteralPath "$root/README.md" -Raw -Encoding UTF8
     if ($readme -notmatch '(?ms)^## 第一次开房\s.*?(?=^## 配置与维护\s)') { throw '找不到 README 中的使用说明。' }
     $guide = $Matches[0].Trim() -replace '(?m)^## ', ''
-    $guide = $guide.Replace('[启动同频.cmd](./启动同频.cmd)', '「启动同频.cmd」').Replace('[本机开房页](http://127.0.0.1:4173/)', 'http://127.0.0.1:4173/')
-    $intro = "同频 SquadCast $version Windows 64 位便携版`n请完整解压，再双击「启动同频.cmd」。已自带运行环境，无需另装 Node.js。`n`n"
+    $intro = "同频 SquadCast $version Windows x64 桌面版`n请完整解压，双击「同频.exe」。请保留同目录下的 app 文件夹。`n`n"
     Set-Content -LiteralPath "$package/使用说明.txt" -Encoding utf8BOM -Value (($intro + $guide) -replace '\r?\n', "`r`n")
 
     $archive = Join-Path $stage 'portable.zip'

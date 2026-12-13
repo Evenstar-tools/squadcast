@@ -88,11 +88,20 @@ async function enter(name, url, roomName) {
   page.on('pageerror', error => errors.push(name + ' ' + error.message))
   await page.addInitScript(installDisplay)
   await page.goto(url)
+  await page.locator('#profileButton').click()
   await page.locator('#nickname').fill(name)
   if (roomName) await page.locator('#roomName').fill(roomName)
+  await page.locator('#editProfile button[type=submit]').click()
   await page.locator('#enter').click()
   await page.locator('#leave').waitFor()
   return page
+}
+
+async function watch(page, mode) {
+  await page.locator('#settings').click()
+  await page.locator('[data-tab="videoPage"]').click()
+  await page.locator('#watchMode').selectOption(mode)
+  await page.keyboard.press('Escape')
 }
 
 async function members(count, ...pages) {
@@ -163,7 +172,66 @@ async function voice(page, audible) {
   }, audible, { polling: 60 })
 }
 
+// 让同一个桌面入口先遇到域名尚未生效，再收到正常房间数据。全程不创建外网隧道。
+async function invitationFlow() {
+  const page = await browser.newPage({ viewport: { width: 740, height: 500 } })
+  page.setDefaultTimeout(7000)
+  page.on('pageerror', error => errors.push(error.message))
+  await page.addInitScript(installDisplay)
+  await page.addInitScript(() => {
+    Object.defineProperty(navigator, 'clipboard', { value: {
+      async writeText(text) {
+        if (window.blockCopy) throw new Error('用户未授权')
+        window.copied = text
+      }
+    } })
+  })
+  let tries = 0
+  const origin = 'https://room.example.org'
+  const key = 'a'.repeat(32)
+  const invite = origin + '/#' + key
+  await page.routeWebSocket('**/guest', route => {
+    route.onMessage(raw => {
+      const msg = JSON.parse(raw)
+      if (msg.type !== 'join') return
+      assert.equal(msg.key, key)
+      assert.equal(msg.origin, origin)
+      assert.ok(!msg.owner && !msg.hotkey)
+      if (!tries++) return route.close({ code: 1011 })
+      const me = { id: 'testguest123', name: msg.name, host: false, watch: 'auto' }
+      route.send(JSON.stringify({ type: 'ready', key, id: me.id, roomName: '临时小队', iceServers: [], maxMembers: 6 }))
+      route.send(JSON.stringify({ type: 'roster', publicOrigin: origin, members: [me] }))
+    })
+  })
+  await page.goto(base)
+  await page.locator('#join').click()
+  await page.locator('#joinLink').fill('地址不完整')
+  await page.locator('#enter').click()
+  await page.locator('#error').waitFor()
+  await page.locator('#joinLink').fill(invite)
+  await page.locator('#rememberInvite').check()
+  await page.locator('#enter').click()
+  await page.locator('#mic.active').waitFor()
+  assert.equal(tries, 2)
+  assert.equal(await page.locator('#controls > button:visible').count(), 4)
+  await page.locator('#invite').click()
+  await page.waitForFunction(link => window.copied === link, invite)
+  await page.evaluate(() => { window.blockCopy = true })
+  await page.locator('#invite').click()
+  await page.locator('#address').waitFor()
+  assert.equal(await page.locator('#address').inputValue(), invite)
+  await page.keyboard.press('Escape')
+  await page.locator('#leave').click()
+  await page.locator('#recent').click()
+  await page.locator('#roomList button').first().click()
+  await page.locator('#mic.active').waitFor()
+  assert.equal(tries, 3)
+  await page.close()
+  console.log('粘贴邀请、首次连接重试、自动复制、手动复制和跨域邀请记忆通过')
+}
+
 try {
+  await invitationFlow()
   const host = await enter('房主', base, '一起开黑')
   const invite = host.url()
   assert.notEqual(invite, new URL(base).href, '开房后未生成邀请地址')
@@ -212,7 +280,7 @@ try {
   await guest.keyboard.press('Escape')
   await guest.locator('#mic').click()
   await late.locator('#mic').click()
-  await late.locator('#watchMode').selectOption('voice')
+  await watch(late, 'voice')
   await viewers(host, 1)
   await Promise.all([video(guest), voice(late, true)])
   // 两位队友已关麦，房主关麦后只有观看者能听到游戏声。
@@ -221,12 +289,15 @@ try {
   await voice(guest, true)
   await host.locator('#mic').click()
   await voice(late, true)
-  await late.locator('#watchMode').selectOption('auto')
+  await watch(late, 'auto')
   await viewers(host, 2)
   await video(late)
   console.log('网络诊断、仅语音停发画面和游戏声、恢复观看通过')
 
+  await host.locator('#settings').click()
+  await host.locator('[data-tab="roomPage"]').click()
   await host.locator('#lock').click()
+  await host.keyboard.press('Escape')
   await guest.waitForFunction(() => window.lockedRoom)
   await resume(guest)
   await members(3, host, guest, late)
@@ -272,7 +343,7 @@ try {
   await guest.locator('#rememberInvite').check()
   await guest.locator('#enter').click()
   await guest.locator('#mic.active').waitFor()
-  await guest.locator('#watchMode').selectOption('voice')
+  await watch(guest, 'voice')
   await guest.locator('#settings').click()
   await guest.waitForFunction(() => document.querySelector('#device').options.length > 1)
   const [device] = await guest.locator('#device').selectOption({ index: 1 })
