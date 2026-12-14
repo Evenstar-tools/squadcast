@@ -53,8 +53,11 @@ $('editProfile').onsubmit = e => {
 }
 $('shuffle').onclick = () => { $('nickname').value = genNick() }
 $('how').onclick = () => $('help').showModal()
-$('chime').checked = localStorage.getItem('chime') !== 'off'
-$('chime').onchange = () => localStorage.setItem('chime', $('chime').checked ? 'on' : 'off')
+for (const id of ['chime', 'micChime']) {
+  const control = $(id)
+  control.checked = localStorage.getItem(id) !== 'off'
+  control.onchange = () => localStorage.setItem(id, control.checked ? 'on' : 'off')
+}
 for (const id of ['quality', 'budget']) {
   const saved = localStorage.getItem(id)
   if ([...$(id).options].some(o => o.value === saved)) $(id).value = saved
@@ -137,13 +140,13 @@ function notice(message) {
   $('toast').textContent = message
   toastTimer = setTimeout(() => { $('toast').hidden = true }, 4600)
 }
-function playJoinChime() {
-  if (!context || deaf || !$('chime').checked) return
-  // 两个带轻微泛音的钟声仅送往本机扬声器，不混入通话轨道。
+function playChime(setting, notes, level = 0.12) {
+  if (!context || context.state === 'closed' || deaf || !$(setting).checked) return
+  // 提示音送到本机选择的输出设备，独立于麦克风处理和发送轨道。
   const start = context.currentTime + 0.01
-  for (const [offset, pitch, duration] of [[0, 880, 0.38], [0.20, 659.25, 0.56]]) {
+  for (const [offset, pitch, duration] of notes) {
     const at = start + offset
-    for (const [ratio, amplitude] of [[1, 0.12], [2.01, 0.019]]) {
+    for (const [ratio, amplitude] of [[1, level], [2.01, level * 0.16]]) {
       const tone = context.createOscillator()
       const volume = context.createGain()
       tone.frequency.value = pitch * ratio
@@ -228,7 +231,7 @@ $('entry').onsubmit = e => {
     const number = parseCode(raw)
     const invitation = number ? { key: number, origin: location.origin } : !guestSite && parseInvitation(raw, location.origin)
     if (!invitation) {
-      lobby('请输入 12 位房间号或完整的邀请链接。')
+      lobby(guestSite && parseInvitation(raw) ? '这是临时邀请，请直接在浏览器中打开原链接。' : '请输入 12 位房间号或完整的邀请链接。')
       $('joinLink').select()
       return
     }
@@ -304,11 +307,11 @@ function connect(name, retryUntil = 0) {
         document.body.classList.add('inRoom')
         $('room').hidden = $('roomActions').hidden = false
         $('lobby').hidden = $('lobbyTools').hidden = true
-        if (!reconnecting) setMic(true)
+        if (!reconnecting) setMic(true, { silent: true })
         else send('mic', { on: !!mic?.enabled })
         break
       case 'newCode': if (owner) { activateCode(msg.code); notice('已更新房间号，原号码失效') }; break
-      case 'joined': playJoinChime(); break
+      case 'joined': playChime('chime', [[0, 880, 0.38], [0.20, 659.25, 0.56]]); break
       case 'hotkey':
         if (msg.state === 'toggle') {
           if (shortcut && !keys.recording) $('mic').click()
@@ -395,6 +398,8 @@ function connect(name, retryUntil = 0) {
       finish(errors[e.code] || '暂时连不上房间，请检查网络或请房主重新邀请。')
       return
     }
+    // 0.1.x 断线即释放席位。不能用新身份继续发送旧会话的语音或共享。
+    if (destination && !resume) return finish('旧版房主不支持自动重连，请重新加入房间。')
     // 信令短断与媒体断开分开处理。原采集和直连有明确的最长保留时间。
     expires ??= setTimeout(() => finish('重连超时，已停止共享和语音。请重新加入。'), 30000)
     refresh()
@@ -870,7 +875,8 @@ async function copy(value, localTest = false) {
     await navigator.clipboard.writeText(value)
     if (current !== self) return
     $('inviteBox').close()
-    notice(value === code ? '房间号已复制' : localTest ? '已复制本机链接，可在本机浏览器测试' : '邀请链接已复制，发给队友即可')
+    notice(value === code ? '房间号已复制' : localTest ? '已复制本机链接，可在本机浏览器测试'
+      : parseCode(value) ? '链接已复制，旧版队友可用浏览器打开' : '邀请链接已复制，发给队友即可')
   } catch {
     if (current !== self) return
     if (!$('inviteBox').open) $('inviteBox').showModal()
@@ -1086,15 +1092,20 @@ for (const id of ['threshold','gain']) $(id).oninput = () => {
   showVoiceSettings()
 }
 function requestPTT(on) { send('ptt', { on, vk: keys.key('nativeTalk') }) }
-function micState() {
+function micState(wasEnabled = !!mic?.enabled, silent = false) {
   const on = !$('ptt').checked || pttDown
   if (voice) voice.setEnabled(on)
   else if (mic) mic.enabled = on
-  if (!mic?.enabled) stopMonitor()
-  send('mic', { on: !!mic?.enabled })
+  const enabled = !!mic?.enabled
+  if (!enabled) stopMonitor()
+  send('mic', { on: enabled })
   refresh()
+  if (!silent && enabled !== wasEnabled) {
+    const [first, second] = enabled ? [523.25, 784] : [784, 523.25]
+    playChime('micChime', [[0, first, 0.09], [0.07, second, 0.13]], 0.08)
+  }
 }
-async function setMic(on, deviceId = preferredInput) {
+async function setMic(on, { deviceId = preferredInput, silent = false } = {}) {
   const current = ++micRequest
   openingMic = $('device').disabled = on
   const prev = micStream
@@ -1125,6 +1136,7 @@ async function setMic(on, deviceId = preferredInput) {
       if (current !== micRequest) return
       processed = createVoice(roomContext, next, voiceSettings())
     }
+    const wasEnabled = !!mic?.enabled
     stopMonitor()
     voice?.close()
     release(prev)
@@ -1146,7 +1158,7 @@ async function setMic(on, deviceId = preferredInput) {
       listDevices()
     } else pttDown = false
     if (globalPTT && $('ptt').checked) requestPTT(!!mic)
-    micState()
+    micState(wasEnabled, silent)
     sync()
     return true
   } catch (error) {
@@ -1169,7 +1181,7 @@ async function setMic(on, deviceId = preferredInput) {
 $('mic').onclick = () => setMic(!mic && !openingMic)
 $('device').onchange = () => {
   const id = $('device').value
-  if (mic) setMic(true, id)
+  if (mic) setMic(true, { deviceId: id })
   else {
     preferredInput = id
     storeDevice('inputDevice', id, $('device').selectedOptions[0]?.textContent)

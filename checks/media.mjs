@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
 import { chromium } from 'playwright'
+import { installDisplay, video } from './display.mjs'
 
 const base = process.env.BASE_URL || 'http://127.0.0.1:4173'
 const errors = []
@@ -8,7 +9,7 @@ const browser = await chromium.launch({
 })
 
 // 只替换系统选屏。传输、编解码、麦克风开关和远端播放均走产品实际逻辑。
-function installDisplay() {
+function observeRoom() {
   window.activeMeters = 0
   const createSource = AudioContext.prototype.createMediaStreamSource
   AudioContext.prototype.createMediaStreamSource = function (stream) {
@@ -42,50 +43,25 @@ function installDisplay() {
       })
     }
   }
-  // 记录浏览器实际排程的两个主音，检查进房只响一次。
+  // 只记录提示音主音，忽略泛音和模拟游戏声。
   window.bells = []
   const start = OscillatorNode.prototype.start
   OscillatorNode.prototype.start = function (...args) {
     if (this.frequency.value < 1000) window.bells.push(this.frequency.value)
     return start.apply(this, args)
   }
-  window.captures = 0
-  navigator.mediaDevices.getDisplayMedia = async () => {
-    const canvas = document.createElement('canvas')
-    canvas.width = 1280
-    canvas.height = 720
-    const ctx = canvas.getContext('2d')
-    const stream = canvas.captureStream(30)
-    const track = stream.getVideoTracks()[0]
-    // 第二次共享才附加游戏音轨，不让游戏声干扰第一轮麦克风静音检查。
-    let tone
-    if (++window.captures === 2) {
-      const audio = window.testContext ??= new AudioContext()
-      const output = audio.createMediaStreamDestination()
-      tone = audio.createOscillator()
-      tone.frequency.value = 1400
-      tone.connect(output)
-      tone.start()
-      stream.addTrack(output.stream.getAudioTracks()[0])
-    }
-    let frame = 0
-    const timer = setInterval(() => {
-      if (track.readyState === 'ended') {
-        tone?.stop()
-        tone?.disconnect()
-        return clearInterval(timer)
-      }
-      ctx.fillStyle = frame++ % 12 < 6 ? 'red' : 'blue'
-      ctx.fillRect(0, 0, canvas.width, canvas.height)
-    }, 40)
-    return stream
-  }
+}
+
+const joined = [880, 659.25], micOff = [784, 523.25], micOn = [523.25, 784]
+async function checkBells(page, ...expected) {
+  assert.deepEqual(await page.evaluate(() => window.bells.splice(0)), expected.flat())
 }
 
 async function enter(name, url, roomName) {
   const page = await browser.newPage()
   page.setDefaultTimeout(20_000)
   page.on('pageerror', error => errors.push(name + ' ' + error.message))
+  await page.addInitScript(observeRoom)
   await page.addInitScript(installDisplay)
   await page.goto(url)
   await page.locator('#profileButton').click()
@@ -131,21 +107,6 @@ async function viewers(host, count) {
   }, count)
 }
 
-async function video(page) {
-  // 只有动态画面还不够，默认档位曾在本机直连被降到 320 × 180。
-  await page.waitForFunction(() => document.querySelector('#screen')?.videoWidth >= 1280)
-  // 连续看到两种测试色才算通过，避免把收到空轨或冻帧当作正在播放。
-  for (const channel of [0, 2]) {
-    await page.waitForFunction(c => {
-      const video = document.querySelector('#screen')
-      if (!video?.offsetWidth || video.readyState < 2 || video.paused) return false
-      const ctx = document.createElement('canvas').getContext('2d')
-      ctx.drawImage(video, 0, 0, 1, 1)
-      return ctx.getImageData(0, 0, 1, 1).data[c] > 180
-    }, channel, { polling: 60 })
-  }
-}
-
 async function voice(page, audible) {
   // Chromium 虚拟麦克风每半秒产生一次信号，静音需跨过多个周期。
   await page.waitForFunction(wanted => {
@@ -177,6 +138,7 @@ async function invitationFlow() {
   const page = await browser.newPage({ viewport: { width: 740, height: 500 } })
   page.setDefaultTimeout(7000)
   page.on('pageerror', error => errors.push(error.message))
+  await page.addInitScript(observeRoom)
   await page.addInitScript(installDisplay)
   await page.addInitScript(() => {
     Object.defineProperty(navigator, 'clipboard', { value: {
@@ -186,7 +148,7 @@ async function invitationFlow() {
       }
     } })
   })
-  let tries = 0
+  let tries = 0, connection
   const origin = 'https://room.example.org'
   const key = 'a'.repeat(32)
   const invite = origin + '/#' + key
@@ -198,8 +160,9 @@ async function invitationFlow() {
       assert.equal(msg.origin, origin)
       assert.ok(!msg.owner && !msg.hotkey)
       if (!tries++) return route.close({ code: 1011 })
+      connection = route
       const me = { id: 'testguest123', name: msg.name, host: false, watch: 'auto' }
-      route.send(JSON.stringify({ type: 'ready', key, id: me.id, roomName: '临时小队', iceServers: [], maxMembers: 6 }))
+      route.send(JSON.stringify({ type: 'ready', key, id: me.id, roomName: '游戏小队', iceServers: [], maxMembers: 6 }))
       route.send(JSON.stringify({ type: 'roster', publicOrigin: origin, members: [me] }))
     })
   })
@@ -226,8 +189,21 @@ async function invitationFlow() {
   await page.locator('#roomList button').first().click()
   await page.locator('#mic.active').waitFor()
   assert.equal(tries, 3)
+  // 0.1.x 的桥接应答没有 resume，掉线后必须释放采集，不得自动以新身份开麦。
+  await page.locator('#share').click()
+  await page.waitForFunction(() => window.lastDisplay?.deref()?.readyState === 'live')
+  await connection.close({ code: 1011 })
+  await page.locator('#error').waitFor()
+  assert.match(await page.innerText('#error'), /旧版房主/)
+  assert.equal(await page.inputValue('#joinLink'), invite)
+  // 断线也可能发生在 applyConstraints 尚未完成时，等待异步清理结束。
+  await page.waitForFunction(() => window.lastDisplay.deref()?.readyState !== 'live')
+  assert.equal(await page.evaluate(() => window.activeMeters), 0)
+  await page.click('#enter')
+  await page.locator('#mic.active').waitFor()
+  assert.equal(tries, 4)
   await page.close()
-  console.log('粘贴邀请、首次连接重试、自动复制、手动复制和跨域邀请记忆通过')
+  console.log('粘贴邀请、首次连接重试、复制、邀请记忆和旧版断线后重新加入通过')
 }
 
 try {
@@ -239,6 +215,8 @@ try {
   await members(2, host, guest)
   await Promise.all([voice(host, true), voice(guest, true)])
   await host.locator('.member.speaking').filter({ hasText: '队友甲' }).waitFor()
+  await checkBells(host, joined, joined)
+  await checkBells(guest, joined)
   console.log('房主和队友进房默认双向通话通过')
   await host.locator('#share').click()
   await video(guest)
@@ -247,22 +225,36 @@ try {
   await host.locator('#mic').click()
   await Promise.all([voice(host, true), voice(guest, false)])
   assert.equal(await host.evaluate(() => activeMeters), 0, '关麦后音量检测器未释放')
+  await checkBells(host, micOff)
+  await checkBells(guest)
   await host.keyboard.press('m')
   await voice(guest, true)
+  await checkBells(host, micOn)
   await guest.keyboard.press('m')
   await voice(host, false)
   await guest.locator('#mic').click()
   await voice(host, true)
-  console.log('按钮及 M 键关麦、恢复通过')
+  await checkBells(guest, micOff, micOn)
+  console.log('按钮和 M 键开关麦、本人提示音通过')
+
+  await guest.click('#settings')
+  await guest.click('[data-tab="keyPage"]')
+  await guest.check('#ptt')
+  await guest.keyboard.press('Escape')
+  await guest.keyboard.down('v')
+  await guest.keyboard.down('v')
+  await guest.keyboard.up('v')
+  await guest.click('#settings')
+  await guest.click('[data-tab="keyPage"]')
+  await guest.uncheck('#ptt')
+  await guest.keyboard.press('Escape')
+  await checkBells(guest, micOff, micOn, micOff, micOn)
 
   const late = await enter('队友乙', invite)
   await members(3, host, guest, late)
   await Promise.all([video(guest), video(late), voice(late, true)])
   await late.locator('#mic.active').waitFor()
-  const chimes = [[host, 3], [guest, 2], [late, 1]]
-  for (const [page, count] of chimes) {
-    assert.deepEqual(await page.evaluate(() => window.bells), Array(count).fill([880, 659.25]).flat())
-  }
+  for (const page of [host, guest, late]) await checkBells(page, joined)
   console.log('自己入房及队友加入提示音通过')
   console.log('中途加入及一对多画面、语音通过')
 
@@ -278,7 +270,9 @@ try {
   await guest.locator('#networkBox').waitFor()
   await guest.waitForFunction(() => /\d\s*(ms|[km]bps|毫秒)/i.test(document.querySelector('#networkStats').innerText))
   await guest.keyboard.press('Escape')
+  await guest.keyboard.press('d')
   await guest.locator('#mic').click()
+  await guest.keyboard.press('d')
   await late.locator('#mic').click()
   await watch(late, 'voice')
   await viewers(host, 1)
@@ -307,9 +301,10 @@ try {
   await members(3, host, guest, late)
   await Promise.all([video(guest), video(late), viewers(host, 2)])
   assert.equal(await host.evaluate(() => window.captures), 2, '房主重连后重复选屏')
-  for (const [page, count] of chimes) {
-    assert.equal(await page.evaluate(() => window.bells.length), count * 2, '自动重连重复响铃')
-  }
+  // 静音收听时不响，恢复收听和重连均不补播。
+  await checkBells(guest)
+  await checkBells(host, micOff, micOn)
+  await checkBells(late, micOff)
   console.log('锁房保留身份和关麦状态、信令恢复无需重选屏通过')
 
   await late.locator('#leave').click()
@@ -367,6 +362,11 @@ try {
   await guest.keyboard.press('j')
   await guest.locator('#mic.active').waitFor({ state: 'hidden' })
   await voice(host, false)
+  await checkBells(guest, joined, micOff)
+  await guest.click('#settings')
+  assert.equal(await guest.isChecked('#micChime'), true)
+  await guest.uncheck('#micChime')
+  await guest.keyboard.press('Escape')
   await guest.locator('#leave').click()
   await members(1, host)
   await guest.reload()
@@ -384,11 +384,17 @@ try {
   }, [deviceName, outputName])
   assert.equal(await guest.locator('#gain').inputValue(), '125')
   assert.equal(await guest.locator('#threshold').inputValue(), '20')
+  assert.equal(await guest.isChecked('#micChime'), false)
+  assert.equal(await guest.isChecked('#chime'), true)
   await guest.keyboard.press('Escape')
   await guest.keyboard.press('m')
   assert.equal(await guest.locator('#mic.active').count(), 1, '旧按键应失效')
   await guest.keyboard.press('j')
   await guest.locator('#mic.active').waitFor({ state: 'hidden' })
+  await guest.keyboard.press('j')
+  await guest.locator('#mic.active').waitFor()
+  await checkBells(guest, joined)
+  console.log('关闭开关麦提示音后重进仍生效，进房提示音独立通过')
   await host.locator('#leave').click()
   await guest.locator('#error').waitFor()
   assert.equal(await guest.locator('#recent').isVisible(), false, '失效邀请须清除')

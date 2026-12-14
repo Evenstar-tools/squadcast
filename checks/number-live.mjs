@@ -5,17 +5,19 @@ import { spawn } from 'node:child_process'
 import { once } from 'node:events'
 import { mkdtemp, rm, mkdir, realpath } from 'node:fs/promises'
 import { resolve, join, dirname } from 'node:path'
+import { installDisplay, video } from './display.mjs'
 
 const work = resolve('_work')
 await mkdir(work, { recursive: true })
 const profile = await mkdtemp(join(work, 'number-'))
 const app = process.argv[2] ? resolve(process.argv[2], 'app') : process.cwd()
+const guestApp = process.argv[3] ? resolve(process.argv[3], 'app') : app
 const browser = await chromium.launch({ args: ['--use-fake-device-for-media-stream', '--use-fake-ui-for-media-stream', '--mute-audio'] })
 let server, guestServer
-async function start() {
-  const binary = process.argv[2] ? join(app, 'bin/node.exe') : process.execPath
+async function start(dir = app) {
+  const binary = dir === process.cwd() ? process.execPath : join(dir, 'bin/node.exe')
   server = spawn(binary, ['server.mjs', '--desktop', '--no-hotkeys'], {
-    cwd: app, stdio: ['pipe', 'pipe', 'inherit'], windowsHide: true,
+    cwd: dir, stdio: ['pipe', 'pipe', 'inherit'], windowsHide: true,
     env: { ...process.env, PORT: '0', GUEST_PORT: '0', PUBLIC_URL: '', SQUADCAST_DATA: profile, SQUADCAST_NUMBERS: '1' }
   })
   const [data] = await once(server.stdout, 'data')
@@ -33,6 +35,7 @@ async function open(url, width) {
   const page = await browser.newPage({ viewport: { width, height: 720 } })
   page.setDefaultTimeout(26000)
   page.on('pageerror', e => { errors.push(e.message); console.error(e.message) })
+  await page.addInitScript(installDisplay)
   await page.addInitScript(() => {
     Object.defineProperty(navigator, 'clipboard', { value: { async writeText(text) { window.copied = text } } })
   })
@@ -54,7 +57,7 @@ async function hostRoom(url) {
 }
 try {
   // 两份客户端各自提供本机资源，房主重启时不能同时关掉访客的语音模块服务。
-  const guestOrigin = process.env.GUEST_SITE || await start()
+  const guestOrigin = process.argv[3] ? await start(guestApp) : process.env.GUEST_SITE || await start()
   guestServer = server
   let url = await start()
   const { host, number } = await hostRoom(url)
@@ -73,6 +76,13 @@ try {
     assert.equal(await p.evaluate(() => document.body.scrollWidth > innerWidth), false)
   }))
   console.log('房间号加入、双向通话、双方 Ping 通过')
+  for (const [sender, viewer] of [[host, guest], [guest, host]]) {
+    await sender.click('#share')
+    await video(viewer)
+    await sender.click('#share')
+    await viewer.waitForFunction(() => !document.querySelector('#screen').srcObject && !document.querySelector('#share').disabled)
+  }
+  console.log('房主与访客轮流共享动态画面通过')
   await host.click('#settings')
   await host.click('[data-tab="roomPage"]')
   await host.click('#lock')

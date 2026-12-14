@@ -101,8 +101,11 @@ export function bridgeGuest(client) {
       if (!packet) return
       const { type } = packet
       if (!id) {
-        if (type !== 'ready' || packet.key !== key || !memberId(packet.id) || !token(packet.resume) ||
-            typeof packet.roomName !== 'string' || !Array.isArray(packet.iceServers)) return stop(4000)
+        // 0.2 才有席位恢复，0.3 才有房间名。仅旧版首次入房可以没有恢复凭证。
+        const unnamed = packet.roomName === undefined
+        const legacyJoin = unnamed && !resume && packet.resume === undefined && packet.resumed === undefined
+        if (type !== 'ready' || packet.key !== key || !memberId(packet.id) || !Array.isArray(packet.iceServers) ||
+            (!legacyJoin && !token(packet.resume)) || (!unnamed && typeof packet.roomName !== 'string')) return stop(4000)
         id = packet.id
         clearTimeout(deadline)
         let alive = true
@@ -113,7 +116,8 @@ export function bridgeGuest(client) {
           remote.ping()
         }, 12000)
         return forward(client, {
-          type, id, key, resume: packet.resume, resumed: !!resume, roomName: packet.roomName.slice(0, 48),
+          type, id, key, resume: packet.resume, resumed: !!resume,
+          roomName: unnamed ? '游戏小队' : packet.roomName.slice(0, 48),
           iceServers: packet.iceServers, maxMembers: 6, native: false, globalPTT: false
         })
       }

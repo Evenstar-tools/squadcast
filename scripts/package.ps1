@@ -70,9 +70,9 @@ try {
     Copy-Item -LiteralPath "$root/node_modules/peerjs/LICENSE" -Destination "$app/node_modules/peerjs/"
 
     & "$PSScriptRoot/desktop.ps1" -Package $package -Version $version
-    $readme = Get-Content -LiteralPath "$root/README.md" -Raw -Encoding UTF8
-    if ($readme -notmatch '(?ms)^## 第一次开房\s.*?(?=^## 配置与维护\s)') { throw '找不到 README 中的使用说明。' }
-    $guide = $Matches[0].Trim() -replace '(?m)^## ', ''
+    $guide = Get-Content -LiteralPath "$root/docs/guide.md" -Raw -Encoding UTF8 -ErrorAction Stop
+    $guide = ($guide -replace '\A# [^\r\n]+', '').Trim() -replace '(?m)^## ', ''
+    if (!$guide) { throw '使用说明为空。' }
     $intro = "同频 SquadCast $version Windows x64 桌面版`n从桌面快捷方式打开同频，队友也可以访问 https://evenstar-tools.github.io/squadcast/ 输入房间号。`n`n"
     Set-Content -LiteralPath "$package/使用说明.txt" -Encoding utf8BOM -Value (($intro + $guide) -replace '\r?\n', "`r`n")
 

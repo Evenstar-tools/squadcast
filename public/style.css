@@ -241,7 +241,8 @@ hr { margin:20px 0 16px; border:0; border-top:1px solid #354152 }
 #settingsBox input[type=range] { width:100%; margin:0; display:block; height:22px }
 #settingsBox output { color:var(--lime); font-variant-numeric:tabular-nums }
 #settingsBox .fine { margin-top:6px; line-height:1.55 }
-#settingsBox .audioChecks { display:grid; grid-template-columns:1fr 1fr; margin-top:6px }
+#settingsBox .audioChecks { display:flex; flex-wrap:wrap; column-gap:12px; margin-top:6px }
+#settingsBox .audioChecks label { flex:1 0 auto; margin:9px 0 4px }
 #settingsBox #keyPage .pair { min-height:56px; border-bottom:1px solid var(--line) }
 #settingsBox #keyPage .check { margin:0 }
 #keyPage [data-bind] { min-width:86px; min-height:36px; font:600 14px "Segoe UI",sans-serif; padding:0 12px; border:1px solid #415065; background:#111b29; border-radius:8px }

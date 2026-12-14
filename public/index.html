@@ -130,6 +130,10 @@
     </nav>
     <section id="voicePage">
       <button id="deafen" title="关闭收听 (D)"><i data-icon="headphones"></i><span>静听</span></button>
+      <div class="audioChecks">
+        <label class="check"><input type="checkbox" id="micChime" checked>开关麦提示音</label>
+        <label class="check"><input type="checkbox" id="chime" checked>进房提示音</label>
+      </div>
       <label for="device">麦克风</label>
       <select id="device"><option value="">系统默认麦克风</option></select>
       <label for="output">扬声器或耳机</label>
@@ -145,7 +149,6 @@
         <label class="check"><input type="checkbox" id="noise" checked>降噪</label>
         <label class="check"><input type="checkbox" id="echo" checked>回声消除</label>
         <label class="check"><input type="checkbox" id="autoGain" checked>自动增益</label>
-        <label class="check"><input type="checkbox" id="chime" checked>进房提示音</label>
       </div>
     </section>
     <section id="keyPage" hidden>
@@ -199,9 +202,9 @@
       <button id="lock" hidden><i data-icon="unlock"></i><span>锁定房间</span></button>
       <p id="lockHint" class="fine"></p>
       <div id="numberTools" hidden>
-        <p class="fine">同一台电脑用同一房间名开房，号码保持不变。换号后原号码和对应链接失效。</p>
+        <p class="fine">本机同名房间沿用原号。换号后旧号码和固定链接失效。</p>
         <button id="resetCode" class="quiet">更换房间号</button>
-        <button id="legacy" class="quiet">生成备用临时链接</button>
+        <button id="legacy" class="quiet">生成临时链接（兼容旧版）</button>
       </div>
       <button id="localCopy" class="quiet" hidden>复制本机测试链接</button>
     </section>
@@ -209,10 +212,10 @@
   <dialog id="help">
     <button class="square close" aria-label="关闭"><i data-icon="close"></i></button>
     <h2>和队友一起玩</h2>
-    <h3>开房</h3><p>点「创建房间」，把顶部的房间号告诉队友。下次用同一房间名开房，号码不变。也可以点「邀请队友」复制链接。</p>
-    <h3>加入</h3><p>输入房间号，或直接打开邀请链接。房主需保持在线。首次进房请允许麦克风权限。</p>
-    <h3>共享和语音</h3><p>点「共享屏幕」选游戏窗口。想分享游戏声，请勾选共享音频（如有）。在右上角设置里可以调语音、改键、换画质和锁房。</p>
-    <p class="fine">只向信任的队友分享链接，直连会让彼此知道网络地址。房主退出后房间关闭。</p>
+    <h3>开房</h3><p>创建房间后，把房间号发给队友，或点「邀请队友」复制链接。本机同名房间沿用原号。</p>
+    <h3>加入</h3><p>输入房间号，或用浏览器打开邀请链接。0.4.0 可粘贴房主在「设置 → 房间」生成的临时链接。</p>
+    <h3>共享和语音</h3><p>点「共享屏幕」，选中缩略图才能点「共享」。想分享游戏声，可勾选共享音频。</p>
+    <p class="fine">只邀可信队友，直连时双方可见 IP。房主退出即关房。</p>
   </dialog>
   <div id="toast" role="status" hidden></div>
 </body>

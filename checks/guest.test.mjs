@@ -126,9 +126,42 @@ test('锁房拒绝能传回桌面', { timeout: 5000 }, async t => {
   assert.equal(await client.closed, 4002)
 })
 
-test('邀请凭证不匹配时不会误入其他房间', { timeout: 5000 }, async t => {
-  const { client, connect } = await setup(t)
-  const { remote } = await connect()
-  remote.send({ ...ready, key: 'x'.repeat(32) })
-  assert.equal(await client.closed, 4000)
-})
+const oldReady = { type: 'ready', id, key, iceServers: [], maxMembers: 6, globalPTT: false }
+for (const [version, fields, reply] of [
+  ['0.1.x', {}, oldReady],
+  ['0.2.0', {}, { ...oldReady, resume, resumed: false }],
+  ['0.2.0 断线恢复', { resume }, { ...oldReady, resume, resumed: true }]
+]) {
+  test(version + ' 旧房主没有房间名，访客仍能入房并交换信令', { timeout: 5000 }, async t => {
+    const { client, connect } = await setup(t)
+    const { remote } = await connect(fields)
+    await remote.next()
+    remote.send(reply)
+    const packet = await client.next()
+    assert.equal(packet.roomName, '游戏小队')
+    assert.equal(packet.resume, reply.resume)
+    assert.equal(packet.resumed, !!fields.resume)
+    remote.send({ type: 'roster', members: [{ id, name: '队友' }] })
+    assert.equal((await client.next()).members[0].watch, 'auto')
+    const signal = { type: 'signal', to: 'host_1234567', payload: { retry: true } }
+    client.send(signal)
+    assert.deepEqual(await remote.next(), signal)
+  })
+}
+
+for (const [reason, reply, fields] of [
+  ['房间凭证不匹配', { ...oldReady, key: 'x'.repeat(32) }],
+  ['成员编号无效', { ...oldReady, id: '' }],
+  ['缺少 ICE 配置', { ...oldReady, iceServers: undefined }],
+  ['房间名格式错误', { ...ready, roomName: null }],
+  ['重连凭证格式错误', { ...oldReady, resume: '' }],
+  ['新版握手缺少凭证', { ...ready, resume: undefined }],
+  ['恢复时退回无凭证握手', oldReady, { resume }]
+]) {
+  test('拒绝错误邀请应答：' + reason, { timeout: 5000 }, async t => {
+    const { client, connect } = await setup(t)
+    const { remote } = await connect(fields)
+    remote.send(reply)
+    assert.equal(await client.closed, 4000)
+  })
+}
