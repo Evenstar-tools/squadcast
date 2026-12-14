@@ -2,7 +2,7 @@
 
 同频支持 **2～6 人** 实时语音。一人用 Windows 客户端共享游戏画面，队友输入 12 位房间号就能边看边聊。
 
-**[下载 Windows x64 安装包](https://github.com/Evenstar-tools/squadcast/releases/download/v0.4.3/SquadCast-0.4.3-Setup-x64.exe)**　·　**[在网页加入房间](https://evenstar-tools.github.io/squadcast/)**　·　[使用指南](docs/guide.md)　·　[更新记录](CHANGELOG.md)
+**[下载 Windows x64 安装包](https://github.com/Evenstar-tools/squadcast/releases/download/v0.4.3/SquadCast-0.4.3-Setup-x64.exe)** · **[网页入房](https://evenstar-tools.github.io/squadcast/)**
 
 ![同频三人房间，房主共享营地画面，两名队友正在观看，右侧显示说话和关麦状态](docs/images/room.png)
 
@@ -18,12 +18,10 @@
 
 ## 游戏中怎么用
 
-| 想做什么 | 怎么操作 |
-| --- | --- |
-| 切换麦克风 | 在同频窗口按 `M`。Windows 房主切回游戏后可用全局快捷键，默认 `Ctrl + Alt + M`，以昵称下方显示为准。 |
-| 听声辨认麦克风状态 | **v0.4.3** 开麦响上行短音，关麦响下行短音。「设置 → 语音」里可以单独关闭开关麦提示音，保留进房「叮咚」。 |
-| 查看谁在说话 | Windows 房主在「设置 → 悬浮窗」开启游戏悬浮窗。默认按 `Ctrl + Alt + H` 隐藏或恢复。 |
-| 减少游戏卡顿 | 在「设置 → 画面」切到「流畅」或「仅语音」。点成员列表旁的信号图标查看 Ping、丢包和连接方式。 |
+- **切换麦克风**　在同频窗口按 `M`。Windows 房主切回游戏后可用全局快捷键，默认 `Ctrl + Alt + M`，以昵称下方显示为准。
+- **听声辨认开关麦**　从 v0.4.3 起，开麦响上行短音，关麦响下行短音。「设置 → 语音」里可以单独关闭开关麦提示音，保留进房「叮咚」。
+- **查看谁在说话**　Windows 房主在「设置 → 悬浮窗」开启游戏悬浮窗。默认按 `Ctrl + Alt + H` 隐藏或恢复。
+- **减少游戏卡顿**　在「设置 → 画面」切到「流畅」或「仅语音」。点成员列表旁的信号图标查看 Ping、丢包和连接方式。
 
 ## 安装和联机问题
 
@@ -31,4 +29,6 @@
 - **队友还在用旧版**　0.4.1 起可用固定房间号。旧版没有号码输入框时，可用浏览器打开房主发来的固定链接。更多组合见[跨版本加入说明](docs/guide.md#和不同版本的队友一起玩)。
 - **能进房却听不到或看不到**　先检查麦克风和「点此播放声音」，再查看成员连接状态。音视频优先用 WebRTC 直连，部分网络需要自行配置 TURN 中继。详见[异地连接](docs/guide.md#异地连接)。
 
-[开发、部署与打包](docs/development.md) · [反馈问题](https://github.com/Evenstar-tools/squadcast/issues)（请隐去房间号、邀请链接和私人画面）
+[使用指南](docs/guide.md) · [更新记录](CHANGELOG.md) · [开发、部署与打包](docs/development.md)
+
+[反馈问题](https://github.com/Evenstar-tools/squadcast/issues)时，请隐去房间号、邀请链接和私人画面。
